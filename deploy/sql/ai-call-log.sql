@@ -3,6 +3,7 @@
 -- 状态：仅表结构预留。禁止在 V1.0 建表或写入；V1.5 由 C-8.4 / C-11.5 填充归属服务与 Flyway 实施。
 -- 依据：PRD G4（V1.0 仅预留）+ docs/designs/WBS-2.4.4-hifi.md + WBS-3.10.3-hifi.md §4 + ADR-005 §3 第 6 项。
 -- 隐私口径：仅元数据，禁止 prompt / 响应原文 / 密钥 / 个人信息（数据分级 CAT-01 / L2）。
+-- 列宽契约与 V1.5 落库六项义务见 common/guardrail AiCallLogRecorder Javadoc（hifi §9 E-03 / DB-137）。
 -- =============================================================================
 
 CREATE TABLE IF NOT EXISTS ai_call_log (
