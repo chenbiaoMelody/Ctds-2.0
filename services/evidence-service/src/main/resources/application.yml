@@ -75,3 +75,9 @@ ctds:
         base-url: ${CTDS_EVIDENCE_ALERTMANAGER_BASEURL:}
       service-jobs: example:ctds-backend,space:ctds-space-service,catalog:ctds-catalog-service,contract:ctds-contract-service,delivery:ctds-delivery-service,connector:ctds-connector-service,metering-billing:ctds-metering-billing,evidence:ctds-evidence-service,gateway:ctds-gateway-service,subject:ctds-subject-service,did:ctds-did,kms:ctds-kms
       silence-default-minutes: 30
+  # AI 调用审计落库（WBS-3.10.5 / 规格 C-11.5A）：默认关闭 = 安全默认（零库写入，等效 NOOP）；
+  # 显式开启才写 ai_call_log。当前平台零真实 AI 调用，开启与否均无生产数据（诚实口径沿 V6 先例）。
+  ai:
+    call:
+      log:
+        enabled: ${CTDS_AI_CALL_LOG_ENABLED:false}
