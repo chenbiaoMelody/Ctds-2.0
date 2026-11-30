@@ -48,7 +48,7 @@ class AiCallLogDdlReserveTest {
             "主体编号");
 
     @Test
-    @DisplayName("T10 DDL 预留边界：14 列、两索引、零内容列、禁止建表声明")
+    @DisplayName("T10 DDL 启用边界：14 列、两索引、零内容列、V7 启用声明（V1.0 预留口径翻转留痕，规格 C-11.5A）")
     void reservedDdlShouldMatchContract() throws IOException {
         final Path ddl = repoRoot().resolve(Path.of("deploy", "sql", "ai-call-log.sql"));
         assertTrue(Files.isRegularFile(ddl), "reserved DDL must exist: " + ddl);
@@ -65,15 +65,25 @@ class AiCallLogDdlReserveTest {
         assertTrue(sql.contains("KEY idx_ai_call_log_created (created_at)"));
         assertTrue(sql.contains("SUCCESS / DENIED / FAILURE"));
         assertTrue(sql.contains("ALLOW / DENY"));
+        // 翻转留痕（2026-11-29，规格 C-11.5A B1-3/B1-4）：V1.0 预留口径翻转为"已启用（V7 承载）"；
+        // 历史口径短语逐字保留于 DDL 头注释，存在性断言保持。
+        assertTrue(sql.contains("已启用——由 evidence-service V7 迁移承载"));
+        assertTrue(sql.contains("唯一建表入口"));
         assertTrue(sql.contains("仅表结构预留"));
         assertTrue(sql.contains("禁止在 V1.0 建表或写入"));
         assertTrue(sql.contains("V1.5 由 C-8.4 / C-11.5 填充归属服务与 Flyway 实施"));
         assertFalse(sql.toUpperCase(Locale.ROOT).contains("INSERT INTO"));
     }
 
+    /**
+     * 翻转留痕（2026-11-29，规格 C-11.5A B1-3）：历史口径 = "V1.0 零迁移"（全仓无脚本，
+     * 原 {@code repositoryShouldHaveNoAiCallLogMigration}）；随 V1.5 落库卡（WBS-3.10.5）
+     * 翻转为"V7 唯一迁移入口"——翻转属规格明示的变更结果，非测试弱化。
+     * 两面锁定：全仓恰一处且路径锁定 evidence-service V7；V7 结构与定稿 DDL 逐字相等。
+     */
     @Test
-    @DisplayName("T10 V1.0 零迁移：全仓无 ai_call_log 迁移脚本")
-    void repositoryShouldHaveNoAiCallLogMigration() throws IOException {
+    @DisplayName("T10 V7 唯一迁移入口：全仓恰一处 ai_call_log 迁移且结构与定稿 DDL 逐字相等")
+    void repositoryShouldHaveSingleAiCallLogMigration() throws IOException {
         final List<String> hits = new ArrayList<>();
         try (Stream<Path> walk = Files.walk(repoRoot())) {
             walk.filter(Files::isRegularFile)
@@ -84,7 +94,21 @@ class AiCallLogDdlReserveTest {
                             .replace("-", "_").contains("ai_call_log"))
                     .forEach(path -> hits.add(repoRoot().relativize(path).toString()));
         }
-        assertEquals(List.of(), hits);
+        assertEquals(1, hits.size(), "ai_call_log migration must exist exactly once: " + hits);
+        assertEquals("services/evidence-service/src/main/resources/db/migration/V7__enable_ai_call_log.sql",
+                hits.get(0).replace('\\', '/'), "migration path must be evidence-service V7");
+
+        final String v7Sql = Files.readString(repoRoot().resolve(hits.get(0)), StandardCharsets.UTF_8);
+        final Path ddl = repoRoot().resolve(Path.of("deploy", "sql", "ai-call-log.sql"));
+        final String ddlSql = Files.readString(ddl, StandardCharsets.UTF_8);
+        assertEquals(parseColumns(ddlSql), parseColumns(v7Sql), "column list must match reserved DDL");
+        assertEquals(parseVarcharWidths(ddlSql), parseVarcharWidths(v7Sql),
+                "varchar widths must match reserved DDL");
+        assertTrue(v7Sql.contains("CREATE TABLE IF NOT EXISTS ai_call_log"));
+        assertTrue(v7Sql.contains("KEY idx_ai_call_log_trace (trace_id)"));
+        assertTrue(v7Sql.contains("KEY idx_ai_call_log_created (created_at)"));
+        assertTrue(v7Sql.contains("SUCCESS / DENIED / FAILURE"));
+        assertTrue(v7Sql.contains("ALLOW / DENY"));
     }
 
     @Test
