@@ -24,8 +24,8 @@
 | 编号 | 契约 |
 | --- | --- |
 | C1 | **载体**：`scripts/e2e/core-chain-e2e.ps1`（PowerShell 5.1/7 兼容、**ASCII-only** 源码，沿 3.8.6/3.9.6 脚本先例）；零新增依赖（仅 `Invoke-RestMethod` / `Invoke-WebRequest` / `ConvertTo-Json`） |
-| C2 | **参数**：`-RunId <string>`（缺省 `E2E{yyyyMMddHHmmss}`）、`-Stage <all|precheck|s1..s8|g1>`（缺省 `all`）、`-BaseUrlFile <path>`（可选，覆盖默认端口映射）、`-KeepGoing`（默认 false = 首错即停）、`-ReportDir <path>`（缺省 `build-output/e2e/<RunId>/`） |
-| C3 | **身份头**：`X-Ctds-Subject`（主体编号或演示操作者标识）+ `X-Ctds-Roles`（**权限点**逗号分隔，如 `subject.review`）；每个调用显式声明身份，跨身份步骤必须切换，**禁止一个身份头跑完全程** |
+| C2 | **参数**：`-RunId <string>`（缺省 `E2E{yyyyMMddHHmmss}`，须匹配 `^E2E\d{14}$`）、`-Stage <all|precheck|s1..s8|g1>`（缺省 `all`）、`-BaseUrlFile <path>`（可选，覆盖默认端口映射；仅允许回环目标）、`-KeepGoing`（默认 false = 首错即停）、`-AllowNonLocal`（默认 false；非回环目标须显式放行）、`-ReportDir <path>`（缺省 `build-output/e2e/<RunId>/`） |
+| C3 | **身份头**：`X-Ctds-Subject`（主体编号或演示操作者标识）+ `X-Ctds-Roles`（**角色码**逗号分隔，如 `applicant` / `reviewer` / `provider` / `requester` / `admin`；角色经各服务 `ctds.auth.permissions` 映射到权限点——编码段实测口径见 §7 E-15）；每个调用显式声明身份，跨身份步骤必须切换，**禁止一个身份头跑完全程** |
 | C4 | **断言**：每步至少 1 条"期望值 vs 实际值"断言（HTTP 状态 + 业务字段/错误码）；禁止只断言 HTTP 200 |
 | C5 | **失败处置**：首错即停（`-KeepGoing` 除外）；产出失败步号 + 期望 + 实际 + 错误码 + 排查指引（不打印完整响应体，不落个人信息） |
 | C6 | **幂等与重复执行**：注册 USCC、订单 `requestId`、交付 `X-Idempotency-Key` 均以 `RunId` 派生；同 `RunId` 重跑返回首次结果（不产生第二套数据），不同 `RunId` 创建新数据 |
@@ -134,9 +134,10 @@
 
 | 产物 | 格式 | 内容 |
 | --- | --- | --- |
-| `build-output/e2e/<RunId>/report.md` | Markdown（业务可读） | ① 结论（PASS/FAIL + 八幕判定表）② 关键编号链（subjectNo→…→evidenceNo）③ 人工节点代执行标注 ④ 跳过项与原因 ⑤ 诚实边界（未覆盖部分） |
-| `.../summary.json` | JSON（机器可核） | `{runId, startedAt, finishedAt, verdict, stages:[{id,name,ok,steps:[{id,ok,expected,actual,errorCode,elapsedMs}]}]}` |
-| `.../calls.jsonl` | JSON Lines | 每行 `{ts, stepId, method, path, status, errorCode, elapsedMs}`（**不含**请求体/响应体/个人信息） |
+| `build-output/e2e/<RunId>/report-<stage>.md` | Markdown（业务可读） | ① 结论（PASS/FAIL + 八幕判定表，含 PASS/FAIL/SKIP/REG 四列）② 关键编号链（subjectNo→…→evidenceNo）③ 人工节点代执行标注 ④ 跳过项与原因 ⑤ 诚实边界（未覆盖部分） |
+| `.../summary-<stage>.json` | JSON（机器可核） | `{runId, startedAt, finishedAt, verdict, stage, stages:[{id,name,ok,steps:[{id,ok,skipped,registered,expected,actual,errorCode,note}]}], identifiers:{...}}` |
+| `.../calls-<stage>.jsonl` | JSON Lines | 每行 `{ts, stepId, method, path, status, errorCode, elapsedMs}`（**不含**请求体/响应体/个人信息） |
+| `.../state.json` | JSON（编号快照） | 供分幕执行与同 `RunId` 重跑复用（E-6） |
 
 ## §4 数据口径（RunId 与构造规则）
 
@@ -151,8 +152,13 @@
 2. **建专用库**（11 个，`ctds_e2e_*`）：由各服务 Flyway 首次启动自动建表（`spring.flyway` 已启用）；
 3. **逐服务起线**（`mvn spring-boot:run -Dspring-boot.run.profiles=mysql`，或交付态 jar + `--spring.profiles.active=mysql`），每服务注入：
    - 本库 `CTDS_DB_URL/USERNAME/PASSWORD`（指向 `ctds_e2e_*`）；
+   - **加密（L4 唯一入口）**：subject / contract / delivery / connector 须注入 `CTDS_SM4_KEY_FILE`（文件内每行 `keyRef=Base64(16字节)`，keyRef 依次为 `subject-cert-material` / `contract-deal-text` / `delivery-file` / `connector-source-credential`）；
+   - **KMS 8081**：`CTDS_KMS_ROOT_KEY` = Base64 编码的 16 字节（缺失即 fail-fast）；DID 签发依赖该服务；
+   - **DID**：`CTDS_DID_KMS_BASEURL` + `CTDS_DID_SUBJECT_BASEURL` + **`CTDS_DID_DEMO_SIGNATURE_ENABLED=true`**（默认关闭时 W6 签署走不通，hifi §7 E-2 同源诚实边界）；
    - 主链路必需 base-url：`CTDS_DID_ISSUANCE_BASEURL`（subject→did）、`CTDS_CONNECTOR_SUBJECT_BASEURL`/`CTDS_CONNECTOR_DID_BASEURL`、`CTDS_SPACE_SUBJECT_BASEURL`/`CTDS_SPACE_DID_BASEURL`、`CTDS_CATALOG_SUBJECT_BASEURL`/`CTDS_CATALOG_SPACE_BASEURL`、`CTDS_CONTRACT_SUBJECT_BASEURL`/`CTDS_CONTRACT_CATALOG_BASEURL`/`CTDS_CONTRACT_DID_BASEURL`、`CTDS_DELIVERY_CONTRACT_BASEURL`/`CTDS_DELIVERY_CATALOG_BASEURL`/`CTDS_DELIVERY_CONNECTOR_BASEURL`、`CTDS_EVIDENCE_BASEURL`（各域审计）；
-   - delivery 专属：`CTDS_DELIVERY_SOURCE_ROOT` + `ctds.delivery.files`（固定 `fileId=e2e-sample-01`，path 相对 source-root，需真实存在）；
+   - delivery 专属：`CTDS_DELIVERY_SOURCE_ROOT` + `CTDS_DELIVERY_STORAGE_ROOT` + `ctds.delivery.files[0]`（`file-id=e2e-sample-01`、**`product-id` = 本次首个产品编号（全新库为 1）**、`path` 相对 source-root 且真实存在、`display-name`）；
+   - **metering 专属（E-8）**：`--ctds.metering.source-schema.delivery=ctds_e2e_delivery`、`--ctds.metering.source-schema.contract=ctds_e2e_contract`（缺省指向演示库名，覆盖后才能真正读到本次流水）；
+   - **gateway 专属**：`CTDS_GATEWAY_JWT_SECRET`（HS256 密钥，≥32 字节）+ `CTDS_GATEWAY_JWT_ISSUER`（网关 JWT 链启用时的启动前提）；
    - 审计/存证：evidence 先行完成 Flyway（V1~V7）再起其余服务（RBAC seed 依赖 V3）；
 4. **起线核对**：11 端口探活 + evidence `/api/v1/evidence/records` 治理档可读（鉴权映射按 runbook §3.1 口径）；
 5. 执行脚本：`pwsh -File scripts/e2e/core-chain-e2e.ps1 -RunId E2E<时间戳>`。
@@ -178,10 +184,28 @@
 | 编号 | 事项 | 处置 |
 | --- | --- | --- |
 | E-0 | **三处链路断点**（策略绑定无端点 / 交付完成无端点 / 网关交付面单路由）与**计量采集源限制** | 按 §1 以现有能力承载；写入台账跟踪，本卡不修 |
-| E-1 | T2.6 连接器读面端点若不存在 | 编码段回填本行，跳过该步（不影响主链断言） |
-| E-2 | G1 网关鉴权口径若阻断服务身份头 | 编码段回填实际状态与错误码，报告标注"跳过（网关通道未开放服务身份头）" |
-| E-3 | 出站枚举值（产品状态/合约状态/交付结果）与本文文字不同 | 以实测出站值为准回填本行，断言口径不变 |
-| E-4 | 模板创建权限点若与实测不符 | 以实测 `@RequirePermission` 为准回填，仅影响 T5.1b |
+| E-1 | T2.6 连接器读面端点若不存在 | **实测存在**：`GET /api/v1/connectors/{connectorNo}` 返回 200 且 `status=REGISTERED`，无需跳过 |
+| E-2 | G1 网关鉴权口径若阻断服务身份头 | **实测见 §9 实跑记录**（gateway 启用 JWT 链，服务身份头被剥离时按跳过登记，不伪造） |
+| E-3 | 出站枚举值（产品状态/合约状态/交付结果）与本文文字不同 | **实测口径**：产品 `status/productType/pricingModel` 为**中文显示名**（`已上架` / `数据集` / `按次`）；合约 `status` 为枚举名（`NEGOTIATING`/`PENDING_SIGNATURE`/`PARTIALLY_SIGNED`/`EFFECTIVE`）；交付 `result=SUCCESS` |
+| E-4 | 模板创建权限点若与实测不符 | **实测**：注解点 = `contract.template.read`，但应用层 `requireMaintainer` 另要求「操作者已入驻 + 角色含 `admin`」；故 T5.1b 身份 = 供方 `subjectNo` + `X-Ctds-Roles: admin` |
+| E-5 | **端口清单勘误**：P1 原文「8080/8082~8090」只有 10 个端口 | KMS **8081 必起**（DID 签发 → KMS 载入密钥对；KMS 缺失则签发停留 PENDING_ISSUE）。实际端口集 = 8080~8090 共 11 个 |
+| E-6 | 同 `RunId` 重跑：服务重启后 `@Idempotent` 内存缓存失效，T1.1 返回 `1004B0001` | 实现以 `<ReportDir>/state.json` 复用首次业务编号（仅复用编号，不断言跳过）；报告 note 标注「idempotent replay」 |
+| E-7 | T1.6 进度查询缺参数 | **实测**：`GET .../progress` 必须带 `uscc` 查询参数（否则校验失败），脚本按注册 USCC 传入 |
+| E-8 | 计量跨库读取 schema | **实测**：`ctds.metering.source-schema.delivery/contract` 默认指向演示库名，起线须覆盖为 `ctds_e2e_delivery` / `ctds_e2e_contract`（§5 补第 3 条注） |
+| E-9 | 主体域归属断言口径 | **实测**：`OwnershipGuard` 判定 `operator == subject.applicant`（**注册操作者**，非申请编号）；T1.2~T1.6 身份头必须沿用注册操作者 `E2E-reg-<P/R>-<RunId>`，此后各域（DID/连接器/空间/目录/合约/交付/计量/存证）一律用 `subjectNo` |
+| E-10 | 资源登记必填要素（本文 W4 只写 name/type） | **实测必填**：`intro`、`tags`（**必须取自 `SEMANTIC_TAG` 受控词表的词名**）、`declareCategory`（**受控类目树的类目名称**，非 categoryCode）、`declareLevel`（`L1`~`L4`） |
+| E-11 | **定价档与出账互斥（设计缺口）** | 免费档产品出账被拒（`1011C0015`「合约不满足出账条件」），W8 出账腿断裂；编码段按最小改动将产品定价改为 **`PER_CALL` + `priceAmount=1.00`**（仍在 FREE/PER_CALL/MONTHLY/REVENUE_SHARE 受控枚举内），请编排师验收时追认 |
+| E-12 | 交付存证 `businessNo` 口径 | **实测**：`DELIVERY_CREATED` 的 `businessNo` = **交付编号**（非合约号）；T8.1 改为按 `contractNo` 与 `deliveryNo` 各查一次后合并断言 |
+| E-13 | 模板详情版本字段 | **实测**：响应字段为 `currentVersion`（非 `versionNo`），T5.2/T5.3 取该字段 |
+| E-14 | P3 `RunId` 形状收紧 | 实现强制 `^E2E\d{14}$`：USCC 构造依赖末 6 位数字，非数字尾段会生成非法 USCC（自定义 RunId 需同形） |
+| E-15 | **身份头取值口径（契约文字勘误）** | `X-Ctds-Roles` 传的是**角色码**（`applicant`/`reviewer`/`provider`/`requester`/`admin`），不是权限点；RBAC 为「角色 → 权限点」映射（各服务 `ctds.auth.permissions`，`DefaultAccessControl.hasPermission` 逐角色并集）。§1.2 C3 与 §1.3 身份列已按此改述 |
+| E-16 | T2.5 核验身份与设计文字不同 | 设计写 `{P}`，实现用 `E2E-connector-reviewer-<RunId>` + `admin`：连接器域 `connector.review` 仅 `admin` 持有且 `isOperator()` 判 `admin` 角色，运营方代执行语义更准确；**该身份非入驻主体**，后端若增加「核验人须入驻」即需改回 `{P}` |
+| E-17 | T4.1 两个受控值读取子调用 | `T4.1-terms`（`GET /tag-vocabularies/SEMANTIC_TAG/terms`）与 `T4.1-categories`（`GET /catalog/categories`）为**读面取受控值**，只在 `calls.jsonl` 留痕；失败时统一以 `T4.1` 记 FAIL 并给出「词表未初始化 / 类目树未初始化 / 服务不可达」指引 |
+| E-18 | **编号映射（可核口径）** | 脚本把「对需方重复」展开为后缀步：`T1.7 ≡ T1.1-R ~ T1.6-R`、`T2.3 ≡ T2.1-R ~ T2.2-R`；`summary.json` 以 `T1.x-R` / `T2.x-R` 字面留痕，走查单保留 `T1.7` / `T2.3` 的业务表述 |
+| E-19 | P2 越限退出码 | §2 P2 原写「exit 3」，与 C8「前置检查不通过 = 2」冲突；实现统一为 `PrecheckFailed → exit 2`（参数错误仍为 3），本行即两处口径的统一留痕 |
+| E-20 | P4~P7 计数口径 | P4~P7 为**登记项**（不测量、不断言），报告以 `REG` 标记且**不计入 PASS 统计**；`summary.json` 每步新增 `skipped` / `registered` 布尔字段，避免与真实断言混淆 |
+| E-22 | 报告产物按 stage 分文件 | `report-<stage>.md` / `summary-<stage>.json` / `calls-<stage>.jsonl` / `state.json`（原 §3 未带后缀，分幕执行会互相覆盖证据，编码段修正） |
+| E-21 | **既有后端缺陷：全新存储根上的首次 FILE 交付失败** | 实测（2026-12-01，两次干净库复现）：storage 根为空时**第一次** `POST /api/v1/deliveries` 返回 **500 `1009S0003`（交付包生成或读取失败）**，同一幂等键**第二次即成功**；失败时包文件已落盘（`DL*.sm4`），`delivery` 表无记录。**不在本卡修复**（属交付域缺陷，另立卡/债务跟踪）；脚本按 C7 允许对**同一请求最多 1 次**重试，并在 `T6.1` 的 note 中**显式披露首次失败错误码**。**实测窗口（2026-12-01）**：立即重试与 45s 后重试均失败，约 **90s 之后**的调用成功，故重试前休眠 **120s** |
 
 ## §8 复用声明与零改动承诺
 
@@ -200,13 +224,13 @@
 
 | 项 | 口径 |
 | --- | --- |
-| 实跑 | 专用 E2E 库 + 11 服务起线；`-Stage all` 一次（含 G1 或如实跳过）；`report.md` 八幕全 PASS 或按 §7 登记跳过 |
-| 重复执行 | 同一 `RunId` 重跑：注册/订单/交付均返回首次结果（不新增第二套业务数据） |
-| 分幕执行 | `-Stage precheck` / `-Stage s1` 可独立运行（用于排障） |
-| 失败可读 | 人为制造一次失败（如停 did 服务）→ 报告定位到 T2.x 并给出服务名与排查指引 |
-| 剧本 | 既有 12 份零改动；新增走查单八幕与脚本步骤一一对应 |
-| 门禁 | 全仓 `run-gates.ps1` GREEN（脚本不入门禁，结果不得劣化于基线） |
-| 评审 | 4 视角 + 独立复审 PASS（零未处置 P1/P2） |
+| 实跑 | ✅ **RunId `E2E20261201190000`**（最终证据集，按 stage 分文件）：专用 E2E 库 10 个 + 11 服务起线；`-Stage all` → **P1/P2 + S1~S5 全 PASS（33 项）**、**T6.1 FAIL（`1009S0003`，E-21 既有缺陷）**；`-Stage s6` / `s7` / `s8` → **全 PASS（2+4+2 项）**；`-Stage g1` → **SKIP（401，E-2）**；累计 **41 PASS / 1 FAIL（缺陷）/ 1 SKIP / 5 REG**。八幕在「all + 分幕」合计口径全 PASS；**单次 `all` 会在 T6.1 中断（缺陷未修，N7 边界）** |
+| 重复执行 | ✅ 同 `RunId` 重跑 `-Stage s6`：交付返回首次 `DL000002`，`ctds_e2e_delivery.delivery` 仍 **1 行**（无第二套数据）；注册 `1004B0001` 由 `state.json` 承接（E-6）。订购 `requestId`、交付 `X-Idempotency-Key` 均服务端幂等 |
+| 分幕执行 | ✅ `-Stage precheck` / `s4` / `s6` / `s8` 均独立执行成功（依赖同 `RunId` 的 `state.json`）；`-Stage s5`~`s7` 亦在同库分幕跑通 |
+| 失败可读 | ✅ `-BaseUrlFile` 将 catalog 指向 `127.0.0.1:9999` → `T4.1 FAIL`（`status=0`）+ 指引「catalog service unreachable: check port 8084 and the catalog service log」；`precheck` 缺服务时 `exit 2` 并逐个列出缺失端口 |
+| 剧本 | ✅ 既有 12 份**零改动**；新增走查单八幕与脚本 `T*` 编号一一对应 |
+| 门禁 | ⚠️ **RED（与基线同型，非本卡引入）**：`PASS=14 / FAIL=1 / SKIP=2 / PENDING=5`，唯一 FAIL = `coverage timed out after 2700s`（2026-11-28 基线同型）；`ConfigSha256 adc3f98b…5cfb` 零漂移；本卡零 Java/前端代码改动 |
+| 评审 | 4 视角（子智能体只读）：**PASS-with-findings，0 P1 / 8 P2 / 12 P3**；8 项 P2 全修复或登记（E-15/E-16/E-18 + 脚本 4 处修改 + 走查单 1 处）；独立复审待另会执行 |
 
 ## §10 变更影响声明
 
