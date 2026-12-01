@@ -13,7 +13,9 @@
 
 param(
     [string]$RunId = "",
-    [ValidateSet("all", "precheck", "s1", "s2", "s3", "s4", "s5", "s6", "s7", "s8", "g1")]
+    # Stage values are validated at runtime (Initialize-Run) so a bad value exits 3 per C8.
+    # ValidateSet would abort during parameter binding with exit code 1 (review finding P2-3).
+    # Accepted: all, precheck, s1, s2, s3, s4, s5, s6, s7, s8, g1.
     [string]$Stage = "all",
     [string]$BaseUrlFile = "",
     [switch]$KeepGoing,
@@ -75,7 +77,7 @@ $script:Ctx = @{
     subjectP = ""; subjectR = ""; usccP = ""; usccR = ""
     didP = ""; didR = ""; connectorNo = ""; spaceId = ""
     datasetId = ""; productId = ""; templateNo = ""; contractNo = ""
-    orderNo = ""; deliveryNo = ""; billNo = ""
+    orderNo = ""; deliveryNo = ""; billNo = ""; evidenceNo = ""
 }
 
 # ---------------------------------------------------------------- helpers
@@ -92,6 +94,16 @@ function Get-Text {
     param($Value)
     if ($null -eq $Value) { return "" }
     return [string]$Value
+}
+
+# Cast guard for numeric ids coming from state.json or a response body. A direct [long] cast
+# throws on an empty/non-numeric value, which would kill the run before any report is written
+# (review finding P2-2). Callers record a readable FAIL instead.
+function ConvertTo-LongOrZero {
+    param([string]$Value)
+    $parsed = 0L
+    if ([long]::TryParse($Value, [ref]$parsed)) { return $parsed }
+    return 0L
 }
 
 function Test-PortOpen {
@@ -304,6 +316,22 @@ function Record-Note {
     Write-Host ("[{0}] REG  {1}" -f $Id, $Name)
 }
 
+# Per-stage input guard. A per-stage run (e.g. -Stage s6) relies on identifiers saved by the
+# earlier stages in state.json; when one is missing the run must stop with a readable report and
+# exit 2 (precheck not satisfied) instead of a cast exception before artifacts are written.
+function Test-StageInputs {
+    param([string]$CheckId, [string[]]$Names)
+    $missing = New-Object System.Collections.Generic.List[string]
+    foreach ($name in $Names) {
+        if ([string]::IsNullOrWhiteSpace([string]$script:Ctx[$name])) { $missing.Add($name) }
+    }
+    if ($missing.Count -eq 0) { return $true }
+    Record-Step $CheckId "required identifiers present for this stage" ("non-empty: " + ($Names -join ", ")) ("missing=" + ($missing -join ",")) $false "" "run the earlier stages first with the same -RunId (state.json keeps the identifiers), or run the full -Stage all"
+    $script:PrecheckFailed = $true
+    $script:Aborted = $true
+    return $false
+}
+
 function Get-VerdictText {
     param([bool]$Ok)
     if ($Ok) { return "PASS" }
@@ -342,6 +370,11 @@ function Initialize-Run {
     }
     if ($script:RunId -notmatch '^E2E\d{14}$') {
         Write-Host ("[ERROR] -RunId must match ^E2E\d{14}$ (USCC construction needs a numeric tail); got: " + $script:RunId)
+        exit 3
+    }
+    $validStages = @("all", "precheck", "s1", "s2", "s3", "s4", "s5", "s6", "s7", "s8", "g1")
+    if ($validStages -notcontains $script:Stage) {
+        Write-Host ("[ERROR] -Stage must be one of: " + ($validStages -join ", ") + "; got: " + $script:Stage)
         exit 3
     }
     $script:Ctx["runId"] = $script:RunId
@@ -574,7 +607,9 @@ function Resolve-SubjectDid {
             $issue = $retry
         }
         $t21bOk = (Test-HttpOk $issue) -and ($did -ne "") -and ($state -eq "ACTIVE")
-        Record-Step ("T2.1b-" + $Label) "issue did" "status=2xx, did non-empty, status=ACTIVE" ("status=" + $issue.Status + ", did=" + $did + ", state=" + $state) $t21bOk $issue.ErrorCode "PENDING_ISSUE means KMS is unreachable: check CTDS_DID_KMS_BASEURL and the kms service"
+        $issueNote = "PENDING_ISSUE means KMS is unreachable: check CTDS_DID_KMS_BASEURL and the kms service"
+        if (-not (Test-HttpOk $records)) { $issueNote = $issueNote + "; did record read returned status=" + $records.Status + ", issuance fallback used" }
+        Record-Step ("T2.1b-" + $Label) "issue did" "status=2xx, did non-empty, status=ACTIVE" ("status=" + $issue.Status + ", did=" + $did + ", state=" + $state) $t21bOk $issue.ErrorCode $issueNote
     }
 
     $resolve = Invoke-Call -StepId ("T2.2-" + $Label) -Method GET -Service "did" -Path ("/api/v1/did/" + $did)
@@ -586,6 +621,7 @@ function Resolve-SubjectDid {
 
 function Invoke-S2 {
     Begin-Stage "S2" "Access (DID issuance and connector registration)"
+    if (-not (Test-StageInputs -CheckId "S2-inputs" -Names @("subjectP", "subjectR"))) { return }
     $subjectP = [string]$script:Ctx["subjectP"]
     $subjectR = [string]$script:Ctx["subjectR"]
 
@@ -632,6 +668,7 @@ function Invoke-S2 {
 
 function Invoke-S3 {
     Begin-Stage "S3" "Logical space creation and enablement"
+    if (-not (Test-StageInputs -CheckId "S3-inputs" -Names @("subjectP"))) { return }
     # The space domain has no permission annotations on create/enablement (owner + platform
     # operator are resolved in the application service), so the role code is a placeholder.
     $subjectP = [string]$script:Ctx["subjectP"]
@@ -659,6 +696,7 @@ function Invoke-S3 {
 
 function Invoke-S4 {
     Begin-Stage "S4" "Data resource registration and product listing"
+    if (-not (Test-StageInputs -CheckId "S4-inputs" -Names @("subjectP", "spaceId"))) { return }
     $subjectP = [string]$script:Ctx["subjectP"]
     $spaceId = [string]$script:Ctx["spaceId"]
     # Registration requires intro, controlled-vocabulary tags, category and level. The tag
@@ -719,8 +757,13 @@ function Invoke-S4 {
 
     # Pricing model must be billable: a FREE product is rejected at out-billing time with
     # 1011C0015, which would break the W8 billing leg. PER_CALL keeps the metering leg proven.
+    $datasetValue = ConvertTo-LongOrZero $datasetId
+    if ($datasetValue -le 0) {
+        Record-Step "T4.2" "wrap data product (PER_CALL billable tier)" "numeric dataset id from T4.1" ("datasetId=" + $datasetId) $false "" "the dataset id is not numeric: check the T4.1 response or the state.json of this run"
+        return
+    }
     $productBody = @{
-        datasetId    = [long]$datasetId
+        datasetId    = $datasetValue
         productName  = "E2E product " + $script:RunId
         intro        = "E2E core chain verification product"
         productType  = "DATASET"
@@ -745,8 +788,10 @@ function Invoke-S4 {
 
 function Invoke-S5 {
     Begin-Stage "S5" "Ordering and contract signing"
+    if (-not (Test-StageInputs -CheckId "S5-inputs" -Names @("subjectP", "subjectR", "productId"))) { return }
     # The contract domain maps only `provider` / `admin` roles to `contract.deal`, so the
-    # requester also sends the `provider` role code (role = permission bundle, not the party).
+    # requester also sends the `provider` role code (role = permission bundle, not the party;
+    # registered as hifi section 7 E-23 and disclosed in report section 5).
     $subjectP = [string]$script:Ctx["subjectP"]
     $subjectR = [string]$script:Ctx["subjectR"]
     $productId = [string]$script:Ctx["productId"]
@@ -828,9 +873,14 @@ function Invoke-S5 {
             noRedistribution = @{ enabled = $false }
         }
     }
+    $productValue = ConvertTo-LongOrZero $productId
+    if ($productValue -le 0) {
+        Record-Step "T5.3" "create order (order and contract draft in one transaction)" "numeric product id from S4" ("productId=" + $productId) $false "" "the product id is not numeric: check state.json / the T4.2 response of this run"
+        return
+    }
     $orderBody = @{
         requestId         = $script:RunId + "-order"
-        productId         = [long]$productId
+        productId         = $productValue
         templateNo        = $templateNo
         templateVersionNo = $templateVersion
         clauseValues      = $clauseValues
@@ -880,6 +930,7 @@ function Invoke-S5 {
 
 function Invoke-S6 {
     Begin-Stage "S6" "File delivery and encrypted package download"
+    if (-not (Test-StageInputs -CheckId "S6-inputs" -Names @("subjectR", "contractNo"))) { return }
     $subjectR = [string]$script:Ctx["subjectR"]
     $contractNo = [string]$script:Ctx["contractNo"]
     $deliveryBody = @{
@@ -920,6 +971,7 @@ function Invoke-S6 {
 
 function Invoke-S7 {
     Begin-Stage "S7" "Metering collection and billing"
+    if (-not (Test-StageInputs -CheckId "S7-inputs" -Names @("subjectR", "contractNo"))) { return }
     $subjectR = [string]$script:Ctx["subjectR"]
     $contractNo = [string]$script:Ctx["contractNo"]
     $operator = "E2E-operator-" + $script:RunId
@@ -962,6 +1014,7 @@ function Invoke-S7 {
 
 function Invoke-S8 {
     Begin-Stage "S8" "Evidence records verification"
+    if (-not (Test-StageInputs -CheckId "S8-inputs" -Names @("contractNo", "deliveryNo"))) { return }
     $contractNo = [string]$script:Ctx["contractNo"]
     $deliveryNo = [string]$script:Ctx["deliveryNo"]
     $auditor = "E2E-auditor-" + $script:RunId
@@ -1000,6 +1053,7 @@ function Invoke-S8 {
         if ($conclusion -ne "PASS") { $allPass = $false }
     }
     $t82Ok = ($evidenceNumbers.Count -ge 1) -and $allPass
+    $script:Ctx["evidenceNo"] = ($evidenceNumbers -join ",")
     Record-Step "T8.2" "verify each evidence record" "every conclusion=PASS" ($conclusions -join "; ") $t82Ok "" "NOT_ON_CHAIN or MISMATCH is reported honestly and never cached as PASS"
 }
 
@@ -1007,6 +1061,7 @@ function Invoke-S8 {
 
 function Invoke-G1 {
     Begin-Stage "G1" "Gateway data product fetch (optional)"
+    if (-not (Test-StageInputs -CheckId "G1-inputs" -Names @("subjectR", "contractNo", "productId"))) { return }
     $subjectR = [string]$script:Ctx["subjectR"]
     $contractNo = [string]$script:Ctx["contractNo"]
     $productId = [string]$script:Ctx["productId"]
@@ -1065,6 +1120,7 @@ function Write-Artifacts {
             contractNo      = $script:Ctx["contractNo"]
             deliveryNo      = $script:Ctx["deliveryNo"]
             billNo          = $script:Ctx["billNo"]
+            evidenceNo      = $script:Ctx["evidenceNo"]
         }
     }
     # Artifacts carry the stage suffix so per-stage runs never overwrite each other's evidence.
@@ -1136,6 +1192,7 @@ function Write-Artifacts {
     $md.Add("- Contract number: " + $script:Ctx["contractNo"])
     $md.Add("- Delivery number: " + $script:Ctx["deliveryNo"])
     $md.Add("- Bill number: " + $script:Ctx["billNo"])
+    $md.Add("- Evidence numbers: " + $script:Ctx["evidenceNo"])
     $md.Add("")
     $md.Add("## 4. Manual-node substitutions (demo period)")
     $md.Add("")
@@ -1148,6 +1205,11 @@ function Write-Artifacts {
     $md.Add("- D1 delivery-completion has no endpoint: the SUCCESS result of the create call is the completion verdict.")
     $md.Add("- Policy binding has no dedicated endpoint: strategy clause values travel with the order (registered as E-0).")
     $md.Add("- Metering only reads FILE or SANDBOX_EXPORT deliveries, so the chain uses FILE delivery.")
+    $md.Add("- Contract calls carry the provider role code for both parties: the contract domain maps only provider/admin roles to contract.deal, so the role is a permission bundle and not the contractual party (registered as E-23).")
+    $md.Add("- The product uses the PER_CALL tier with priceAmount 1.00: a FREE product is refused at out-billing time with 1011C0015 (registered as E-11, pending confirmation).")
+    $md.Add("- A per-stage run depends on state.json from the same RunId; when an identifier is missing the run stops with a readable FAIL and exit code 2 instead of a crash.")
+    $md.Add("- KeepGoing continues across stages only; inside a stage the first failed assertion still stops that stage.")
+    $md.Add("- Replaying S1 on an already onboarded RunId is not covered by the measured evidence (registered as E-25); replay S6/S8 is covered by the idempotency checks.")
     $md.Add("")
     $md.Add("## 6. How to read")
     $md.Add("")

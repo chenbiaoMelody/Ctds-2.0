@@ -23,7 +23,7 @@
 
 | 编号 | 契约 |
 | --- | --- |
-| C1 | **载体**：`scripts/e2e/core-chain-e2e.ps1`（PowerShell 5.1/7 兼容、**ASCII-only** 源码，沿 3.8.6/3.9.6 脚本先例）；零新增依赖（仅 `Invoke-RestMethod` / `Invoke-WebRequest` / `ConvertTo-Json`） |
+| C1 | **载体**：`scripts/e2e/core-chain-e2e.ps1`（PowerShell 5.1/7 兼容、**ASCII-only** 源码，沿 3.8.6/3.9.6 脚本先例）；零新增依赖（.NET 内置 `System.Net.Http.HttpClient` + `ConvertTo-Json`，不含任何第三方包；载体文字勘误见 §7 E-24） |
 | C2 | **参数**：`-RunId <string>`（缺省 `E2E{yyyyMMddHHmmss}`，须匹配 `^E2E\d{14}$`）、`-Stage <all|precheck|s1..s8|g1>`（缺省 `all`）、`-BaseUrlFile <path>`（可选，覆盖默认端口映射；仅允许回环目标）、`-KeepGoing`（默认 false = 首错即停）、`-AllowNonLocal`（默认 false；非回环目标须显式放行）、`-ReportDir <path>`（缺省 `build-output/e2e/<RunId>/`） |
 | C3 | **身份头**：`X-Ctds-Subject`（主体编号或演示操作者标识）+ `X-Ctds-Roles`（**角色码**逗号分隔，如 `applicant` / `reviewer` / `provider` / `requester` / `admin`；角色经各服务 `ctds.auth.permissions` 映射到权限点——编码段实测口径见 §7 E-15）；每个调用显式声明身份，跨身份步骤必须切换，**禁止一个身份头跑完全程** |
 | C4 | **断言**：每步至少 1 条"期望值 vs 实际值"断言（HTTP 状态 + 业务字段/错误码）；禁止只断言 HTTP 200 |
@@ -73,7 +73,7 @@
 | 步 | 调用 | 身份头 | 请求要点 | 断言 |
 | --- | --- | --- | --- | --- |
 | T4.1 | `POST :8084/api/v1/data-spaces/{spaceId}/datasets` | `{P}`（`dataset.register`） | `{name:"E2E资源-<RunId>", type:"DATASET"}` | 2xx + `id`（datasetId）非空 |
-| T4.2 | `POST :8084/api/v1/data-products` | `{P}`（`catalog.product`） | `{datasetId, productName:"E2E产品-<RunId>", intro:"E2E 主链路验证产品", productType:"DATASET", pricingModel:"FREE"}`（免费档**不得**带 `priceAmount`） | 2xx + `productId` 非空 + `status` 为未上架 |
+| T4.2 | `POST :8084/api/v1/data-products` | `{P}`（`catalog.product`） | `{datasetId, productName:"E2E产品-<RunId>", intro:"E2E 主链路验证产品", productType:"DATASET", pricingModel:"PER_CALL", priceAmount:1.00}`（免费档在出账环节被拒 → 改按次档，见 §7 E-11） | 2xx + `productId` 非空 + `status` 为未上架 |
 | T4.3 | `POST :8084/api/v1/data-products/{productId}/publish`（空体） | `{P}`（`catalog.product`） | — | 2xx + 状态为已上架（枚举值以出站实测为准，`LISTED`） |
 
 #### S5 订购与合约
@@ -203,16 +203,19 @@
 | E-17 | T4.1 两个受控值读取子调用 | `T4.1-terms`（`GET /tag-vocabularies/SEMANTIC_TAG/terms`）与 `T4.1-categories`（`GET /catalog/categories`）为**读面取受控值**，只在 `calls.jsonl` 留痕；失败时统一以 `T4.1` 记 FAIL 并给出「词表未初始化 / 类目树未初始化 / 服务不可达」指引 |
 | E-18 | **编号映射（可核口径）** | 脚本把「对需方重复」展开为后缀步：`T1.7 ≡ T1.1-R ~ T1.6-R`、`T2.3 ≡ T2.1-R ~ T2.2-R`；`summary.json` 以 `T1.x-R` / `T2.x-R` 字面留痕，走查单保留 `T1.7` / `T2.3` 的业务表述 |
 | E-19 | P2 越限退出码 | §2 P2 原写「exit 3」，与 C8「前置检查不通过 = 2」冲突；实现统一为 `PrecheckFailed → exit 2`（参数错误仍为 3），本行即两处口径的统一留痕 |
-| E-20 | P4~P7 计数口径 | P4~P7 为**登记项**（不测量、不断言），报告以 `REG` 标记且**不计入 PASS 统计**；`summary.json` 每步新增 `skipped` / `registered` 布尔字段，避免与真实断言混淆 |
+| E-20 | P3~P7 计数口径 | P3~P7 为**登记项**（不测量、不断言），报告以 `REG` 标记且**不计入 PASS 统计**；`summary.json` 每步新增 `skipped` / `registered` 布尔字段，避免与真实断言混淆（原文只写 P4~P7，编码段实跑 P3 亦记 REG，故放宽） |
 | E-22 | 报告产物按 stage 分文件 | `report-<stage>.md` / `summary-<stage>.json` / `calls-<stage>.jsonl` / `state.json`（原 §3 未带后缀，分幕执行会互相覆盖证据，编码段修正） |
 | E-21 | **既有后端缺陷：全新存储根上的首次 FILE 交付失败** | 实测（2026-12-01，两次干净库复现）：storage 根为空时**第一次** `POST /api/v1/deliveries` 返回 **500 `1009S0003`（交付包生成或读取失败）**，同一幂等键**第二次即成功**；失败时包文件已落盘（`DL*.sm4`），`delivery` 表无记录。**不在本卡修复**（属交付域缺陷，另立卡/债务跟踪）；脚本按 C7 允许对**同一请求最多 1 次**重试，并在 `T6.1` 的 note 中**显式披露首次失败错误码**。**实测窗口（2026-12-01）**：立即重试与 45s 后重试均失败，约 **90s 之后**的调用成功，故重试前休眠 **120s** |
+| E-23 | **S5 角色码口径**：需方调用合约面时携带 `provider` 角色码 | 实测：合约域 `ctds.auth.permissions` 只把 `provider`/`admin` 映射到 `contract.deal`，需方不带该角色码即被拒；**角色码 = 权限包，不等于合约参与方**（参与方由 `X-Ctds-Subject` 决定）。报告 §5 已披露，走查单第五幕已说明 |
+| E-24 | C1 载体文字勘误 | 原文写「仅 `Invoke-RestMethod` / `Invoke-WebRequest` / `ConvertTo-Json`」，实现使用 .NET 内置 `System.Net.Http.HttpClient`（PowerShell 5.1 的 `Invoke-*` 无法稳定设置超时与二进制读面）；**零第三方依赖的承诺不变**，§1.2 C1 已同步改述 |
+| E-25 | **同 RunId 重放 S1 未验证** | 已实测的是分幕 `-Stage s6` 重放（交付仍 1 行，幂等键生效）；`-Stage s1` 重放会在已入驻主体上继续 T1.2~T1.6，行为未经实测，如实登记为已知边界（脚本对 T1.1 的 `1004B0001` 有 `state.json` 复用分支） |
 
 ## §8 复用声明与零改动承诺
 
 | 类别 | 复用对象 | 未复用则 |
 | --- | --- | --- |
 | 判定口径 | 既有 12 份验收剧本的判定与错误码 | 不新造判定 |
-| 身份/权限 | `common/auth` 的 `X-Ctds-Subject`/`X-Ctds-Roles`（权限点直传） | 不自建鉴权 |
+| 身份/权限 | `common/auth` 的 `X-Ctds-Subject`/`X-Ctds-Roles`（`X-Ctds-Roles` 传**角色码**，经各服务 `ctds.auth.permissions` 映射为权限点，见 E-15） | 不自建鉴权 |
 | 文件源 | delivery 既有 `ctds.delivery.files` 清单机制 | 不新增上传端点 |
 | 证照渠道 | `std-adapter` 的 `MockCertificationChannel` 预置规则 | 不新增桩 |
 | 报告范式 | `scripts/deploy/*.ps1` 的 PASS/报告落盘范式 | 不自创格式 |
@@ -230,7 +233,8 @@
 | 失败可读 | ✅ `-BaseUrlFile` 将 catalog 指向 `127.0.0.1:9999` → `T4.1 FAIL`（`status=0`）+ 指引「catalog service unreachable: check port 8084 and the catalog service log」；`precheck` 缺服务时 `exit 2` 并逐个列出缺失端口 |
 | 剧本 | ✅ 既有 12 份**零改动**；新增走查单八幕与脚本 `T*` 编号一一对应 |
 | 门禁 | ⚠️ **RED（与基线同型，非本卡引入）**：`PASS=14 / FAIL=1 / SKIP=2 / PENDING=5`，唯一 FAIL = `coverage timed out after 2700s`（2026-11-28 基线同型）；`ConfigSha256 adc3f98b…5cfb` 零漂移；本卡零 Java/前端代码改动 |
-| 评审 | 4 视角（子智能体只读）：**PASS-with-findings，0 P1 / 8 P2 / 12 P3**；8 项 P2 全修复或登记（E-15/E-16/E-18 + 脚本 4 处修改 + 走查单 1 处）；独立复审待另会执行 |
+| 评审 | 4 视角（子智能体只读）：**PASS-with-findings，0 P1 / 8 P2 / 12 P3**；8 项 P2 全修复或登记（E-15/E-16/E-18 + 脚本 4 处修改 + 走查单 1 处）；**独立复审（2026-12-01 另会话只读）：PASS-with-findings，0 P1 / 3 新 P2 / 15 P3**；3 项新 P2 当场修复（分幕缺编号崩溃 → 前置守卫 + exit 2；`-Stage` 非法值退出码 1 → 3；S5 角色码登记 E-23），P3 中 5 项一并处置（E-24/E-25、§8 权限点残留、T4.2 FREE 残留、证据链补 evidenceNo） |
+| 复审后回归 | ✅ 2026-12-01 复审修复后实测：`-Stage bogus` → `exit 3`；新 `RunId` 缺 `state.json` 跑 `-Stage s6` → 可读 FAIL + 报告落盘 + `exit 2`（不再崩溃）；同 `RunId` 备份 state 后 `-Stage s6` → **PASS（T6.1/T6.2 均 PASS，exit 0）**；`-Stage precheck` → `exit 0`；语法 0 错误、源码 **0 个非 ASCII 字节**。**未重跑全新 `all`**（delivery 文件源 `product-id=1` 只对全新库首个产品成立，见 §5），故「单次 all 全链 PASS」仍待全新库环境验证 |
 
 ## §10 变更影响声明
 
