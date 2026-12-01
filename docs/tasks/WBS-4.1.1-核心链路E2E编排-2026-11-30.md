@@ -193,4 +193,4 @@
 4. **二跑** `20261201-222406-8508`（报告 `gate-report-20261201-232139`，22:24→23:21，约 57 分钟）：**ExitCode 0 / PASS=15 / FAIL=0 / SKIP=2 / ERROR=0 / PENDING=5 → GREEN**；coverage **92.59%（16824/18170）**，core [auth 90.77 / crypto 89.74 / did 96.16 / metering-billing 95.18]；mutation did 69.34%（95/137）；SAST 0 findings；**ConfigSha256 `adc3f98b…5cfb` 逐字一致 = 零门禁配置改动**。
 5. **结论**：coverage 超时属**环境性干扰**（11 个 E2E 服务并发占用）；环境干净后 coverage 段耗时 24 分钟，远低于 2700s 预算，**不需要调整预算或改造执行器**；方案 A/B/C 暂不启动。
 
-**剩余关闭条件**：⑧ 编排师业务验收通过（门禁 GREEN 已取得，待业务验收）；⑨ 台账与日志回填（本批已完成）；推送与建 PR 待显式指示。
+**剩余关闭条件**：⑧ ✅ **2026-12-01 编排师验收通过**（会话选择"验收通过，推送并建 PR，不合并 main"）；⑨ ✅ 台账与日志回填（本批已完成）；**推送与建 PR 已完成**：分支 `feat/WBS-4.1.1-核心链路E2E编排` 已推送（`ebb52784..5e961b2c`，7 笔），**PR #62** `https://github.com/chenbiaoMelody/Ctds-2.0/pull/62`（base `main`）；**PR 门禁 run `46684023656` SUCCESS 19m22s**（RunLabel `20261201-155322-7748`、PASS=14 / FAIL=0 / SKIP=1、ConfigSha256 逐字一致；CI 无 Linux Docker → 覆盖率阈值按 DB-07 V5 降级 SKIP，权威判定为本地门禁 GREEN）；**合并不在执行范围，待显式指示**（main 未触碰）。
