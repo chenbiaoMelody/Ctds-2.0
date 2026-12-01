@@ -194,7 +194,7 @@
 | E-8 | 计量跨库读取 schema | **实测**：`ctds.metering.source-schema.delivery/contract` 默认指向演示库名，起线须覆盖为 `ctds_e2e_delivery` / `ctds_e2e_contract`（§5 补第 3 条注） |
 | E-9 | 主体域归属断言口径 | **实测**：`OwnershipGuard` 判定 `operator == subject.applicant`（**注册操作者**，非申请编号）；T1.2~T1.6 身份头必须沿用注册操作者 `E2E-reg-<P/R>-<RunId>`，此后各域（DID/连接器/空间/目录/合约/交付/计量/存证）一律用 `subjectNo` |
 | E-10 | 资源登记必填要素（本文 W4 只写 name/type） | **实测必填**：`intro`、`tags`（**必须取自 `SEMANTIC_TAG` 受控词表的词名**）、`declareCategory`（**受控类目树的类目名称**，非 categoryCode）、`declareLevel`（`L1`~`L4`） |
-| E-11 | **定价档与出账互斥（设计缺口）** | 免费档产品出账被拒（`1011C0015`「合约不满足出账条件」），W8 出账腿断裂；编码段按最小改动将产品定价改为 **`PER_CALL` + `priceAmount=1.00`**（仍在 FREE/PER_CALL/MONTHLY/REVENUE_SHARE 受控枚举内），请编排师验收时追认 |
+| E-11 | **定价档与出账互斥（设计缺口）** | 免费档产品出账被拒（`1011C0015`「合约不满足出账条件」），W8 出账腿断裂；编码段按最小改动将产品定价改为 **`PER_CALL` + `priceAmount=1.00`**（仍在 FREE/PER_CALL/MONTHLY/REVENUE_SHARE 受控枚举内），请编排师验收时追认。**✅ 2026-12-01 编排师裁定追认**（会话回复原文"1.去人"，按三项裁定的序号对应关系解读为"追认"，如与原意不符请随时纠正） |
 | E-12 | 交付存证 `businessNo` 口径 | **实测**：`DELIVERY_CREATED` 的 `businessNo` = **交付编号**（非合约号）；T8.1 改为按 `contractNo` 与 `deliveryNo` 各查一次后合并断言 |
 | E-13 | 模板详情版本字段 | **实测**：响应字段为 `currentVersion`（非 `versionNo`），T5.2/T5.3 取该字段 |
 | E-14 | P3 `RunId` 形状收紧 | 实现强制 `^E2E\d{14}$`：USCC 构造依赖末 6 位数字，非数字尾段会生成非法 USCC（自定义 RunId 需同形） |
@@ -205,7 +205,7 @@
 | E-19 | P2 越限退出码 | §2 P2 原写「exit 3」，与 C8「前置检查不通过 = 2」冲突；实现统一为 `PrecheckFailed → exit 2`（参数错误仍为 3），本行即两处口径的统一留痕 |
 | E-20 | P3~P7 计数口径 | P3~P7 为**登记项**（不测量、不断言），报告以 `REG` 标记且**不计入 PASS 统计**；`summary.json` 每步新增 `skipped` / `registered` 布尔字段，避免与真实断言混淆（原文只写 P4~P7，编码段实跑 P3 亦记 REG，故放宽） |
 | E-22 | 报告产物按 stage 分文件 | `report-<stage>.md` / `summary-<stage>.json` / `calls-<stage>.jsonl` / `state.json`（原 §3 未带后缀，分幕执行会互相覆盖证据，编码段修正） |
-| E-21 | **既有后端缺陷：全新存储根上的首次 FILE 交付失败** | 实测（2026-12-01，两次干净库复现）：storage 根为空时**第一次** `POST /api/v1/deliveries` 返回 **500 `1009S0003`（交付包生成或读取失败）**，同一幂等键**第二次即成功**；失败时包文件已落盘（`DL*.sm4`），`delivery` 表无记录。**不在本卡修复**（属交付域缺陷，另立卡/债务跟踪）；脚本按 C7 允许对**同一请求最多 1 次**重试，并在 `T6.1` 的 note 中**显式披露首次失败错误码**。**实测窗口（2026-12-01）**：立即重试与 45s 后重试均失败，约 **90s 之后**的调用成功，故重试前休眠 **120s** |
+| E-21 | **既有后端缺陷：全新存储根上的首次 FILE 交付失败** | 实测（2026-12-01，两次干净库复现）：storage 根为空时**第一次** `POST /api/v1/deliveries` 返回 **500 `1009S0003`（交付包生成或读取失败）**，同一幂等键**第二次即成功**；失败时包文件已落盘（`DL*.sm4`），`delivery` 表无记录。**不在本卡修复**（属交付域缺陷，另立卡/债务跟踪）；脚本按 C7 允许对**同一请求最多 1 次**重试，并在 `T6.1` 的 note 中**显式披露首次失败错误码**。**实测窗口（2026-12-01）**：立即重试与 45s 后重试均失败，约 **90s 之后**的调用成功，故重试前休眠 **120s**。**✅ 2026-12-01 编排师裁定另立卡修复**：`docs/tasks/DB-143-交付域首次文件交付失败-2026-12-01.md`（台账 DB-143）；**本卡仍只登记不修**，DB-143 编码段须另行授权 |
 | E-23 | **S5 角色码口径**：需方调用合约面时携带 `provider` 角色码 | 实测：合约域 `ctds.auth.permissions` 只把 `provider`/`admin` 映射到 `contract.deal`，需方不带该角色码即被拒；**角色码 = 权限包，不等于合约参与方**（参与方由 `X-Ctds-Subject` 决定）。报告 §5 已披露，走查单第五幕已说明 |
 | E-24 | C1 载体文字勘误 | 原文写「仅 `Invoke-RestMethod` / `Invoke-WebRequest` / `ConvertTo-Json`」，实现使用 .NET 内置 `System.Net.Http.HttpClient`（PowerShell 5.1 的 `Invoke-*` 无法稳定设置超时与二进制读面）；**零第三方依赖的承诺不变**，§1.2 C1 已同步改述 |
 | E-25 | **同 RunId 重放 S1 未验证** | 已实测的是分幕 `-Stage s6` 重放（交付仍 1 行，幂等键生效）；`-Stage s1` 重放会在已入驻主体上继续 T1.2~T1.6，行为未经实测，如实登记为已知边界（脚本对 T1.1 的 `1004B0001` 有 `state.json` 复用分支） |
