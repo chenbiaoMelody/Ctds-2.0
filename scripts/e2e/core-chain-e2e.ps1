@@ -938,23 +938,17 @@ function Invoke-S6 {
         deliveryType = "FILE"
         fileId       = "e2e-sample-01"
     }
+    # DB-143 (fixed 2026-12-02): the first FILE delivery must succeed in ONE attempt even when the
+    # storage root still holds packages from a previous database (the startup sequence lower-bound
+    # alignment covers it). The former "120s settle delay + one retry" workaround for E-21 has been
+    # removed on purpose: with a single stale package the retry made this step pass even when the
+    # fix regressed, so it carried no regression signal (root cause corrected: number collision,
+    # not a timing effect).
     $create = Invoke-Call -StepId "T6.1" -Method POST -Service "delivery" -Path "/api/v1/deliveries" -Subject $subjectR -Roles "requester" -Body $deliveryBody -IdempotencyKey ($script:RunId + "-delivery")
-    $retried = $false
-    $firstErrorCode = $create.ErrorCode
-    if (-not (Test-HttpOk $create) -and $create.ErrorCode -eq "1009S0003") {
-        # Existing delivery defect (hifi section 7 E-21): the first package build on a fresh
-        # storage root fails after the package is written, and an immediate retry still fails
-        # (measured 2026-12-01). A retry after a short settle delay succeeds; C7 allows at most
-        # one retry and the first failure is disclosed in the step note instead of being hidden.
-        $retried = $true
-        Start-Sleep -Seconds 120
-        $create = Invoke-Call -StepId "T6.1-retry" -Method POST -Service "delivery" -Path "/api/v1/deliveries" -Subject $subjectR -Roles "requester" -Body $deliveryBody -IdempotencyKey ($script:RunId + "-delivery")
-    }
     $deliveryNo = [string](Get-Field $create.Data "deliveryNo")
     $result = [string](Get-Field $create.Data "result")
     $t61Ok = (Test-HttpOk $create) -and ($deliveryNo -ne "") -and ($result -eq "SUCCESS")
-    $deliveryNote = "fileId must exist in ctds.delivery.files and be bound to the product created in S4"
-    if ($retried) { $deliveryNote = "first attempt failed with " + $firstErrorCode + " (existing defect E-21), one retry performed per C7" }
+    $deliveryNote = "fileId must exist in ctds.delivery.files and be bound to the product created in S4; single attempt, no retry (DB-143)"
     Record-Step "T6.1" "request FILE delivery" "status=2xx, deliveryNo non-empty, result=SUCCESS" ("status=" + $create.Status + ", deliveryNo=" + $deliveryNo + ", result=" + $result) $t61Ok $create.ErrorCode $deliveryNote
     $script:Ctx["deliveryNo"] = $deliveryNo
     if (-not $t61Ok) { return }

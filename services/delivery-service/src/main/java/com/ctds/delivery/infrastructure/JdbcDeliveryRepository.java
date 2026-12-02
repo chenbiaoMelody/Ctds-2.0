@@ -65,6 +65,15 @@ public class JdbcDeliveryRepository implements DeliveryRepository {
         return String.format("DL%06d", next);
     }
 
+    /** 序号下界对齐（DB-143）：单行 upsert，只在存量包编号更大时抬升，永不回退。 */
+    @Override
+    public void ensureDeliveryNoAtLeast(final long usedSequence) {
+        jdbc.sql("INSERT INTO delivery_no_seq (id, next_no) VALUES (1, :sequence) "
+                        + "ON DUPLICATE KEY UPDATE next_no = GREATEST(next_no, :sequence)")
+                .param("sequence", usedSequence)
+                .update();
+    }
+
     @Override
     public void insert(final Delivery delivery) {
         jdbc.sql("INSERT INTO delivery (delivery_no, contract_no, product_id, product_name, "
