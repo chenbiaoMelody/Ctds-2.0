@@ -11,6 +11,7 @@ import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.nio.file.StandardCopyOption;
+import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -25,6 +26,8 @@ public class FilePackageStore {
 
     private static final Logger log = LoggerFactory.getLogger(FilePackageStore.class);
     private static final Pattern PACKAGE_ID = Pattern.compile("[A-Za-z0-9._-]{1,64}");
+    /** 包名 ↔ 交付序号（DB-143）：{@code DL%06d.sm4}，位数设上限避免溢出解析。 */
+    private static final Pattern PACKAGE_SEQUENCE = Pattern.compile("DL(\\d{6,18})\\.sm4");
 
     private final DeliveryProperties properties;
     private Path root;
@@ -57,6 +60,39 @@ public class FilePackageStore {
 
     public boolean available() {
         return available;
+    }
+
+    /**
+     * 存储根内既有加密包的最大交付序号（DB-143）：包名为 {@code DL%06d.sm4}，序号取自交付编号。
+     *
+     * <p>存储根是**持久目录**，而交付序号来自**数据库内序列表**：数据库重建（新环境 / 备份恢复 /
+     * E2E 重建库）后序号从 1 重新开始，上一代残留包仍占用低号段。启动时以本方法的结果为序号下界，
+     * 即可避免新交付命中「包已存在即拒」而首单必失败。无包、不可用或扫描失败均返回 0（不阻断启动）。</p>
+     */
+    public long maxPackageSequence() {
+        if (!available) {
+            return 0;
+        }
+        try (var files = Files.list(root)) {
+            return files.map(path -> path.getFileName().toString())
+                    .map(PACKAGE_SEQUENCE::matcher)
+                    .filter(Matcher::matches)
+                    .mapToLong(matcher -> parseSequence(matcher.group(1)))
+                    .max()
+                    .orElse(0);
+        } catch (final IOException e) {
+            log.warn("交付包编号扫描失败: cause={}", e.getClass().getSimpleName());
+            return 0;
+        }
+    }
+
+    private static long parseSequence(final String digits) {
+        try {
+            return Long.parseLong(digits);
+        } catch (final NumberFormatException e) {
+            // 形态可匹配但超出 long 范围：视为不可解析，忽略
+            return 0;
+        }
     }
 
     /** 原子写入加密包；失败抛 1009S0003（不含内容/路径出站）。 */

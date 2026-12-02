@@ -67,6 +67,35 @@ class FilePackageStoreTest {
         }
     }
 
+    /** DB-143：存储根空 → 序号为 0（启动对齐不动作）。 */
+    @Test
+    void maxPackageSequenceIsZeroOnEmptyRoot() {
+        assertThat(store().maxPackageSequence()).isZero();
+    }
+
+    /** DB-143：只认 {@code DL%06d.sm4}，取最大值；非法形态与临时文件一律忽略。 */
+    @Test
+    void maxPackageSequenceReadsLargestPackageName() throws Exception {
+        final FilePackageStore store = store();
+        store.store("DL000002.sm4", new byte[] {1});
+        store.store("DL000007.sm4", new byte[] {1});
+        store.store("DL000010.sm4", new byte[] {1});
+        final Path root = temp.resolve("store");
+        Files.write(root.resolve("DL000099.txt"), new byte[] {1});
+        Files.write(root.resolve("DLabc.sm4"), new byte[] {1});
+        Files.write(root.resolve("delivery-x.tmp"), new byte[] {1});
+        assertThat(store.maxPackageSequence()).isEqualTo(10);
+    }
+
+    /** DB-143：存储根未配置（不可用）→ 0，启动对齐跳过，不抛异常。 */
+    @Test
+    void maxPackageSequenceIsZeroWhenStoreUnavailable() {
+        final FilePackageStore store = new FilePackageStore(new DeliveryProperties());
+        store.init();
+        assertThat(store.available()).isFalse();
+        assertThat(store.maxPackageSequence()).isZero();
+    }
+
     private FilePackageStore store() {
         final DeliveryProperties properties = new DeliveryProperties();
         properties.setStorageRoot(temp.resolve("store").toString());

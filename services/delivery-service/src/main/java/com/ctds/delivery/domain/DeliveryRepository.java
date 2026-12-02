@@ -14,6 +14,14 @@ public interface DeliveryRepository {
     /** 原子取下一个 DL+6 位编号（序号表；调用方保证单实例/事务语义，缺口可接受）。 */
     String nextDeliveryNo();
 
+    /**
+     * 序号下界对齐（DB-143）：序号表值不足 {@code usedSequence} 时抬到该值（幂等，永不回退）。
+     *
+     * <p>存储根是持久目录、序列表随数据库重建归零，故启动时须把「已存在的包编号」作为下界，
+     * 避免新交付复用上一代数据库的包编号（见 {@code FilePackageStore#maxPackageSequence()}）。</p>
+     */
+    void ensureDeliveryNoAtLeast(long usedSequence);
+
     void insert(Delivery delivery);
 
     List<Delivery> listForParticipant(String callerNo, String contractNo, DeliveryType type,
