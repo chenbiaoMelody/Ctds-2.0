@@ -4,6 +4,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 
+import com.ctds.delivery.domain.DeliveryRepository;
 import com.ctds.delivery.support.SharedMySqlContainer;
 import com.ctds.delivery.support.StubDependencyServer;
 import com.fasterxml.jackson.databind.JsonNode;
@@ -102,6 +103,8 @@ class DeliveryStorageRestoreIntegrationTest {
     private MockMvc mockMvc;
     @Autowired
     private JdbcTemplate jdbc;
+    @Autowired
+    private DeliveryRepository deliveryRepository;
 
     @Test
     void firstFileDeliverySucceedsAfterDatabaseRebuild() throws Exception {
@@ -134,6 +137,16 @@ class DeliveryStorageRestoreIntegrationTest {
                 String.class, deliveryNo)).isEqualTo(deliveryNo + ".sm4");
         assertThat(jdbc.queryForObject("SELECT next_no FROM delivery_no_seq WHERE id = 1",
                 Long.class)).isEqualTo(3L);
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM delivery_action_log WHERE result = "
+                + "'FAILURE'", Integer.class)).as("修复后首次交付不得留下失败留痕").isZero();
+
+        // 评审修复④：下界对齐「只增不减 + 幂等」需真实库断言（改回 next_no = :sequence 会在此失败）
+        deliveryRepository.ensureDeliveryNoAtLeast(1L);
+        assertThat(jdbc.queryForObject("SELECT next_no FROM delivery_no_seq WHERE id = 1",
+                Long.class)).as("对齐不得回退序号").isEqualTo(3L);
+        deliveryRepository.ensureDeliveryNoAtLeast(3L);
+        assertThat(jdbc.queryForObject("SELECT next_no FROM delivery_no_seq WHERE id = 1",
+                Long.class)).as("同值对齐幂等").isEqualTo(3L);
 
         assertThat(Files.readAllBytes(STORAGE_ROOT.resolve(deliveryNo + ".sm4"))).isNotEmpty();
         assertThat(Files.readAllBytes(STORAGE_ROOT.resolve(STALE_PACKAGE_ID)))
@@ -160,6 +173,10 @@ class DeliveryStorageRestoreIntegrationTest {
                 .header("X-Ctds-Subject", REQUESTER).header("X-Ctds-Roles", "requester")).andReturn();
         assertThat(download.getResponse().getStatus()).isEqualTo(200);
         assertThat(download.getResponse().getContentAsByteArray()).isNotEmpty();
+        final String checksum = jdbc.queryForObject(
+                "SELECT checksum FROM delivery WHERE delivery_no = ?", String.class, deliveryNo);
+        assertThat(download.getResponse().getHeader("X-Ctds-Sm3"))
+                .as("下载响应校验值须与交付记录一致").isEqualTo(checksum);
     }
 
     private long storageFileCount() throws Exception {

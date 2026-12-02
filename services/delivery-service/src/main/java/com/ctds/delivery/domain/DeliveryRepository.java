@@ -18,7 +18,7 @@ public interface DeliveryRepository {
      * 序号下界对齐（DB-143）：序号表值不足 {@code usedSequence} 时抬到该值（幂等，永不回退）。
      *
      * <p>存储根是持久目录、序列表随数据库重建归零，故启动时须把「已存在的包编号」作为下界，
-     * 避免新交付复用上一代数据库的包编号（见 {@code FilePackageStore#maxPackageSequence()}）。</p>
+     * 避免新交付复用上一代数据库的包编号（下界由启动期的存量包扫描提供，实现细节归基础设施层）。</p>
      */
     void ensureDeliveryNoAtLeast(long usedSequence);
 

@@ -87,6 +87,28 @@ class FilePackageStoreTest {
         assertThat(store.maxPackageSequence()).isEqualTo(10);
     }
 
+    /** DB-143 评审修复：只认普通文件——同名目录/符号链接不得抬高序号下界。 */
+    @Test
+    void maxPackageSequenceIgnoresNonRegularEntries() throws Exception {
+        final FilePackageStore store = store();
+        store.store("DL000002.sm4", new byte[] {1});
+        Files.createDirectory(temp.resolve("store").resolve("DL000900.sm4"));
+        assertThat(store.maxPackageSequence()).isEqualTo(2);
+    }
+
+    /** DB-143 评审修复：序号位数上界 = `delivery_no VARCHAR(16)` 容量（DL + 14 位），超界名忽略。 */
+    @Test
+    void maxPackageSequenceIgnoresOverlongSequenceNames() throws Exception {
+        final FilePackageStore store = store();
+        final Path root = temp.resolve("store");
+        store.store("DL000002.sm4", new byte[] {1});
+        Files.write(root.resolve("DL999999999999999999.sm4"), new byte[] {1});
+        Files.write(root.resolve("DL123456789012345.sm4"), new byte[] {1});
+        assertThat(store.maxPackageSequence()).as("15 位以上不得参与对齐").isEqualTo(2);
+        Files.write(root.resolve("DL12345678901234.sm4"), new byte[] {1});
+        assertThat(store.maxPackageSequence()).as("14 位为允许的最大位数").isEqualTo(12345678901234L);
+    }
+
     /** DB-143：存储根未配置（不可用）→ 0，启动对齐跳过，不抛异常。 */
     @Test
     void maxPackageSequenceIsZeroWhenStoreUnavailable() {
