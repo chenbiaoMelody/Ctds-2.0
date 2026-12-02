@@ -82,6 +82,16 @@
 # 判定阈值 / 阶段范围 / 扫描面 / 报告五态与退出码语义 / PASS-FAIL 行格式零改动（B4 新增 SKIP
 # 可见行不改变 GREEN 语义；B10 仅对缺段配置 fail-closed）。依据：卡2b 任务卡 + hifi V1.0 +
 # ADR-018 V1.10。
+# DB-144（2026-12-02，门禁变更流程留痕〔红线 3〕；config V1.14 + ADR-018 V1.12 + README + selftest
+# S20）record: coverage 段启动前清理各模块 target/jacoco.exec。背景：JaCoCo agent 默认 append 写
+# target/jacoco.exec；2026-12-01 13:18 轮 coverage 段在 metering-billing 处被 2700s 超时强杀，留下
+# 截断 exec；同日晚复跑该模块 73 例全过但 jacoco:report 报 "Unknown block type 0" -> coverage 确定性
+# RED（gate-report-20261201-213657，PASS=14/FAIL=1），且报错文本不指向根因。非代码缺陷、非配置漂移
+# （ConfigSha256 逐字一致）。处方 = 段首删除存量 exec（构建产物，不入库），每轮从白纸开始；单轮内
+# surefire 多 fork 的 append 语义保持不变（不设 jacoco.append=false —— 多 fork 会互相覆盖造成覆盖率
+# 假降）。清理范围与报告解析 glob 同构；删除失败仅记录并在 FAIL 明细可见（best-effort，不掩盖）。
+# 判定阈值 / 阶段范围 / 扫描面 / 五态与退出码语义 / PASS-FAIL 行既有格式零改动。
+# 依据：任务卡 docs/tasks/DB-144-门禁coverage残留exec变更申请-2026-12-02.md + ADR-018 V1.12。
 param(
     [string]$RepoRoot = "",
     [string]$ReportPath = "",
@@ -758,6 +768,19 @@ if ($covStage -and $covStage.enabled) {
         # DB-07 V5：降级判定在段首一次性探测（CI 环境 且 无 Linux Docker）；非 CI 短路不探测
         # （本地判定语义零变化）；仅作用于下方阈值判定环节，执行层失败不降级。
         $covDefer = (Test-CiEnvironment) -and (-not (Test-LinuxDockerDaemon))
+        # DB-144（2026-12-02）：段首清理存量 target/jacoco.exec（构建产物，不入库）。jacoco agent
+        # 默认 append，超时强杀留下的截断 exec 会让本轮 jacoco:report 报 "Unknown block type 0"
+        # （下一轮确定性 RED，2026-12-01 实证）。每轮从白纸开始 = 陈旧/半写数据不再被 append；
+        # 单轮内多 fork 的 append 语义保持（不设 jacoco.append=false）。清理范围与报告解析 glob 同构。
+        # 删除失败仅记录（best-effort），并在下方 FAIL 明细中附加，不静默吞掉。
+        $covExecGlobs = @("common\*\target\jacoco.exec", "services\*\target\jacoco.exec", "std-adapter\target\jacoco.exec")
+        $covExecCleanupErrors = @()
+        foreach ($execGlob in $covExecGlobs) {
+            foreach ($staleExec in @(Get-ChildItem (Join-Path $RepoRoot $execGlob) -File -ErrorAction SilentlyContinue)) {
+                try { Remove-Item -LiteralPath $staleExec.FullName -Force -ErrorAction Stop }
+                catch { $covExecCleanupErrors += $staleExec.FullName }
+            }
+        }
         # cmd /c 包一层（同 maven 段形态）：Process.Start 不解析 PATH，mvn 须经 cmd 定位
         $argLine = "/c " + $toolMavenBin + " " + $toolMavenArgs + " " + $covStage.goals
         $swCov = [System.Diagnostics.Stopwatch]::StartNew()
@@ -827,6 +850,8 @@ if ($covStage -and $covStage.enabled) {
             }
         }
         if ($covFail) {
+            # DB-144：段首清理失败的证据不静默吞掉（正常路径零影响；仅在红灯明细中附加）
+            if ($covExecCleanupErrors.Count -gt 0) { $covDetail += (" | jacoco.exec pre-clean failed: " + ($covExecCleanupErrors -join ", ")) }
             $p = $null
             try { $p = Write-StageOutLog "coverage" $argLine $r.Output $r.ExitCode $r.TimedOut ([int]$swCov.Elapsed.TotalSeconds) } catch { }
             if ($p) { Add-Result "coverage" "FAIL" ($covDetail + " | full output: " + $p) }
