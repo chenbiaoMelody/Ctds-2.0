@@ -121,5 +121,12 @@
 - **推送**：`git push -u origin feat/DB-144-门禁coverage残留exec` → 新建远程分支（梢 `23160263`，本地 `main` 未触碰）。
 - **PR**：**#64** `fix(gates): DB-144 coverage 段前置清理残留 jacoco.exec（V1.14 + ADR-018 V1.12 + selftest S20）`，base `main`；描述按 `docs/templates/PR描述模板.md`（需求编号与制度依据 / 变更说明 / 自检单五项含关闭条件映射表 / 四项声明 / 业务可读交付说明 / 体量登记）。
 - **体量登记（如实）**：相对 `origin/main` 共 10 文件 **343+/12-**；其中本卡改动 8 文件 **276+/9-**（代码与配置 4 文件 101+/9-，文书 4 文件 175+），另有 1 个先行文书提交 `4354d474`（DB-143 合并闭环回填，3 文件 67+/3-，本地 `main` 已有、随本分支一并带上）。有效变更 ≤400 行，未超限。
-- **PR 门禁（CI quality-gate）**：job `gate` **PASS（16m9s）**，run `46899668097`；PR 评论摘要 **ExitCode 0 → GREEN**（`PASS=14 / FAIL=0 / SKIP=1 / ERROR=0 / PENDING=5`）、RunLabel `20261202-141238-9056`（CI runner 时钟为 UTC，对应本地 22:12 起跑）、`ConfigSha256 e7d57b92…87bd` **逐字一致**（与本地登记基线一致，证明 CI 执行的即 V1.14）。CI 阶段计数与本地第 3 轮（PASS=15 / SKIP=2）差异源于 CI 无 Docker daemon 的环境约束（既有既定语义，非本卡改动）。
+- **PR 门禁（CI quality-gate）——两轮均 GREEN**：
+
+  | 轮次 | 触发提交 | 结论 | RunLabel / ConfigSha256 |
+  | --- | --- | --- | --- |
+  | 第 1 轮 | 代码梢 `23160263` | job `gate` **PASS 16m9s**（run `46899668097`）：ExitCode 0 / PASS=14 / FAIL=0 / SKIP=1 / ERROR=0 / PENDING=5 | `20261202-141238-9056` / `e7d57b92…87bd` **逐字一致** |
+  | 第 2 轮 | 回填提交 `f03ca72a` | job `gate` **PASS 16m23s**（run `46903198202`）：ExitCode 0 / PASS=14 / FAIL=0 / SKIP=1 / ERROR=0 / PENDING=5 | `20261202-143109-8885` / `e7d57b92…87bd` **逐字一致** |
+
+  RunLabel 为 CI runner 时钟（UTC，对应本地 22:12 / 22:29 起跑）；`ConfigSha256` 与本地登记基线**逐字一致**，证明 CI 执行的即 V1.14。CI 阶段计数与本地第 3 轮（PASS=15 / SKIP=2）的差异源于 CI 无 Docker daemon 的既定环境语义，非本卡改动。
 - **未做的动作**：**未合并 PR、未推送 `main`**（合并归编排师另行授权）。
