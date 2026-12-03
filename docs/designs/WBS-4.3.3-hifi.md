@@ -28,6 +28,8 @@
 **非国密密码学符号集（P 类）**：`javax.crypto`、`SecretKeySpec`、`Cipher.getInstance`、`KeyGenerator.getInstance`、`MessageDigest.getInstance`、`org.bouncycastle`、`java.security.SecureRandom`、`KeyPairGenerator`。
 
 > 正则按"标识符边界"匹配（避免 `Sm3Service` 被 `Sm3ServiceX` 误命中）；命中需记录 `文件路径 + 行号 + 符号名`。
+>
+> **编码段补正（2026-12-03，留痕）**：① 逐行扫描**全部源码行**（import 声明行与注释行同样计入命中并如实列出，不按行类型过滤——保证口径可复算、无隐藏排除）；② **同一行同一符号重复出现只记一行**（调用点按"符号级"计数），同一行不同符号各记一行（§7"同一行命中多个符号"条款的执行口径）。
 
 ### 1.4 判定类型（每模块必落一类，无"待定"）
 
@@ -188,6 +190,8 @@ mvn -B -ntp -pl common/crypto test checkstyle:check
 pwsh -File scripts/compliance/crypto-usage-audit.ps1
 pwsh -File scripts/gates/run-gates.ps1
 ```
+
+> **编码段补正（2026-12-03，留痕）**：上表 ③ 的定向命令 `-Dtest=A+B+C` 写法在 Surefire 3.5.6 下**不生效**（实测报 `No tests matching pattern`），多类分隔符须用逗号：`-Dtest=ComplianceVectorTest,Sm4ServiceV1RegressionTest`（`Sm2ServiceTest` 由模块全量命令覆盖，无需并列）。断言语义与覆盖范围不变。
 
 ## §9 确认记录
 
