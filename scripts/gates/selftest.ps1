@@ -102,6 +102,14 @@
 #                                    exit 2 + report still written; S19-b: ordinary fixture (many
 #                                    stages disabled WITHOUT a PENDING status) -> frontendTest.disabled
 #                                    SKIP + "visible by policy" + exit 0/GREEN.
+#   S20 stale jacoco.exec pre-clean (DB-144, config V1.14, ADR-018 V1.12) -> fixture carries a TRUNCATED
+#                                    target/jacoco.exec (the 2026-12-01 timeout kill left one behind;
+#                                    the next run's jacoco:report failed with "Unknown block type 0" =
+#                                    deterministic RED with no code change). Stub mvn exits 4 if that
+#                                    file still exists when Maven starts (proving the pre-clean runs
+#                                    BEFORE mvn); with the fix the stale file is gone -> exit 0 +
+#                                    coverage PASS + numeric branch reached. Unfixed runner = stub exit
+#                                    4 = FAIL row -> this scenario fails (red-phase anchor).
 #   Opening self-heal sweep (卡2b N5) -> before S1, Remove-StaleSelftestProcesses kills leftovers whose
 #                                    cmdline carries ctds-gates-selftest- AND \target\surefire\ (ancestor
 #                                    chain excluded, best-effort); concurrent selftest runs are NOT
@@ -1247,6 +1255,57 @@ $rep19bText = Read-Report $rep19b
 Assert-Contains $rep19bText "frontendTest.disabled | SKIP |" "S19-b a disabled stage without PENDING status is visible as <name>.disabled SKIP"
 Assert-Contains $rep19bText "visible by policy" "S19-b the SKIP row explains the policy (no silent disables)"
 Assert-Contains $rep19bText "-> GREEN" "S19-b the visibility row does not change the GREEN semantics"
+
+# ---------- S20: stale jacoco.exec must not poison the next coverage run (DB-144) ----------
+# 背景（2026-12-01 实证）：JaCoCo agent 默认 append 写 target/jacoco.exec；coverage 段被超时强杀后
+# 留下截断 exec，下一轮同模块 jacoco:report 报 "Unknown block type 0" —— 上一轮的失败变成下一轮的
+# 确定性失败（代码零改动，gate-report-20261201-213657 PASS=14/FAIL=1；清 exec 后 73/73 复绿）。
+# 探针：fixture 放一个截断 exec（8 字节 0x00 等价故障样本）；stub mvn 在"文件仍存在"时 exit 4
+# （证明段首清理必须先于 mvn 启动）；高覆盖 jacoco.xml（900/1000 = 90% >= 70%）让数值分支可达。
+# 修复后 = exit 0 + coverage PASS + exec 已不在；未修复 = stub exit 4 -> coverage FAIL（红相锚）。
+Write-Output ""
+Write-Output "S20 [stale jacoco.exec pre-clean] expect: coverage PASS, exit 0, stale exec removed before mvn starts"
+$fix20 = New-Fixture "s20"
+Initialize-FixtureGit $fix20
+$staleExecDir20 = Join-Path $fix20 "common\fakecore\target"
+New-Item -ItemType Directory -Path $staleExecDir20 -Force | Out-Null
+[System.IO.File]::WriteAllBytes((Join-Path $staleExecDir20 "jacoco.exec"), [byte[]](0, 0, 0, 0, 0, 0, 0, 0))
+$fakeJacocoDir20 = Join-Path $fix20 "common\fakecore\target\site\jacoco"
+New-Item -ItemType Directory -Path $fakeJacocoDir20 -Force | Out-Null
+[System.IO.File]::WriteAllText((Join-Path $fakeJacocoDir20 "jacoco.xml"),
+    '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><report name="fakecore"><counter type="LINE" missed="100" covered="900"/></report>',
+    $utf8NoBom)
+# stub mvn.cmd：存量 exec 仍在 = 运行器没有执行段首清理 -> exit 4（红）；已清理 -> exit 0（绿）
+$stubDir20 = Join-Path $fix20 "stub-bin"
+New-Item -ItemType Directory -Path $stubDir20 -Force | Out-Null
+$stubMvn20 = "@echo off" + [Environment]::NewLine + 'if exist "common\fakecore\target\jacoco.exec" exit /b 4' + [Environment]::NewLine + "exit /b 0" + [Environment]::NewLine
+[System.IO.File]::WriteAllText((Join-Path $stubDir20 "mvn.cmd"), $stubMvn20, $utf8NoBom)
+$cfg20 = New-FixtureConfig $fix20 "cfg-s20.json" $false "" $null
+$cfg20Obj = ConvertFrom-Json -InputObject ([System.IO.File]::ReadAllText($cfg20, [System.Text.Encoding]::UTF8))
+$cfg20Obj.stages.coverage.enabled = $true
+[System.IO.File]::WriteAllText($cfg20, ($cfg20Obj | ConvertTo-Json -Depth 10), $utf8NoBom)
+$rep20 = Join-Path $script:workDir "s20-report.md"
+$savedPath20 = $env:PATH
+$savedGh20 = $env:GITHUB_ACTIONS
+$savedCi20 = $env:CI
+try {
+    $env:PATH = $stubDir20 + ";" + $env:PATH
+    # 沿 S11 先例剥离 CI 变量：CI 形态会触发 coverage 降级探测（docker info），本探针的判定
+    # 与降级无关且应锚定"本地语义"（finally 恢复，本机行为零变化）。
+    Remove-Item Env:GITHUB_ACTIONS -ErrorAction SilentlyContinue
+    Remove-Item Env:CI -ErrorAction SilentlyContinue
+    $r20 = Invoke-Runner $fix20 $cfg20 $rep20 "selftest-s20-stale-jacoco-exec"
+} finally {
+    $env:PATH = $savedPath20
+    if ($null -eq $savedGh20) { Remove-Item Env:GITHUB_ACTIONS -ErrorAction SilentlyContinue } else { $env:GITHUB_ACTIONS = $savedGh20 }
+    if ($null -eq $savedCi20) { Remove-Item Env:CI -ErrorAction SilentlyContinue } else { $env:CI = $savedCi20 }
+}
+Assert-True ($r20.ExitCode -eq 0) ("S20 exit code 0 (got " + $r20.ExitCode + ")")
+$rep20Text = Read-Report $rep20
+Assert-Contains $rep20Text "| coverage | PASS |" "S20 coverage PASS with a stale truncated exec present before the run"
+Assert-Contains $rep20Text "overall line 90%" "S20 the fake report reaches the numeric branch (90% parsed)"
+Assert-True (-not $rep20Text.Contains("mvn coverage exit 4")) "S20 the stale exec must be removed BEFORE mvn starts (stub exits 4 when it still exists)"
+Assert-True (-not (Test-Path (Join-Path $staleExecDir20 "jacoco.exec"))) "S20 the stale jacoco.exec is gone after the run (pre-cleaned, never appended)"
 
 # ---------- S15 收尾护栏（④ F-8）：把递归守卫从"约定"升级为"机器强制" ----------
 # New-FixtureConfig 集中强制关闭 + 补回 status；若未来新场景绕过该 helper 直接复制真实 config
