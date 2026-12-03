@@ -5,7 +5,7 @@
 - 关联债务：台账 `docs/status/进度看板与债务登记簿.md` DB-144 行（S3，2026-12-01 登记）
 - 变更对象：`scripts/gates/run-gates.ps1`（coverage 段前置清理）、`scripts/gates/selftest.ps1`（新增 S20 探针）、`scripts/gates/gates-config.json`（V1.14 登记）、`scripts/gates/README.md`、`docs/adr/ADR-018-质量度量门禁接入.md`（V1.12）
 - 授权：**✅ 2026-12-02 编排师授权走门禁变更流程**（原话"3、授权走变更流程"；台账 DB-144 行 / 日志 `-1427` 留痕）
-- 状态：🔵 **已关闭（2026-12-02）**——四条关闭条件全部达成，全仓门禁 GREEN（`gate-report-20261202-220009.md`）；分支 `feat/DB-144-门禁coverage残留exec` 已推送并建 **PR #64**（2026-12-02），PR 门禁 **GREEN**（见 §8.3）
+- 状态：🟢 **已关闭并合并（2026-12-02 关闭 / 2026-12-03 合并）**——四条关闭条件全部达成，全仓门禁 GREEN（`gate-report-20261202-220009.md`）；分支 `feat/DB-144-门禁coverage残留exec` 已推送并建 **PR #64**（2026-12-02），PR 门禁三轮 GREEN（见 §8.3）；**编排师"评审确认；授权合并"→ PR #64 MERGED（merge commit `044f4ef1`，2026-12-03）**
 
 ## 一、为什么提这份申请（业务可读）
 
