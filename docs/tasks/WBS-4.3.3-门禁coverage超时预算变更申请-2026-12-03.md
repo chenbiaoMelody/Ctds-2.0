@@ -72,7 +72,7 @@
 | 3 | `gates-config.json` V1.15 落地（timeoutSeconds + note + changeLog + version） | ✅ 2026-12-04 00:1x（`coverage.timeoutSeconds=3600`，JSON 解析校验通过） |
 | 4 | ADR-018 V1.13 + README 同步 + 新 `ConfigSha256` 外部登记 | ✅ `6553fe1b…1923`（ADR-018 V1.13 / README 留痕 + 超时预算节 / 本卡 / 任务卡 / 日志） |
 | 5 | 单发全仓门禁复跑 **GREEN**（`ConfigSha256` 与本次登记值逐字一致、coverage ≥ 最近基线） | ✅ `gate-report-20261204-004604.md`（RunLabel `20261203-231124-5139`，ExitCode 0，PASS=15 / FAIL=0 / SKIP=2 / ERROR=0 / PENDING=5；`ConfigSha256` 逐字一致；coverage overall **92.59%** = 最近基线同值，core auth 90.77 / crypto 89.74 / did 96.16 / metering-billing 95.18） |
-| 6 | 任务卡 §五 + 开发日志回填（含业务可读说明） | ✅ 任务卡 §五/§七 + 日志 `docs/logs/Ctds-项目开发日志-26-12-04-0055.md` |
+| 6 | 任务卡 §五 + 开发日志回填（含业务可读说明） | ✅ 任务卡 §五/§七 + 日志 `docs/logs/Ctds-项目开发日志-26-12-04-0049.md`（评审修复批更正：原引 `-0055` 系笔误，该文件不存在） |
 
 ## 八、执行记录
 
@@ -80,5 +80,5 @@
 
 - 冷启动复述 → 编排师裁定 A → 本申请卡落盘 → 配置/ADR/README 三处同步 → 记录新 `ConfigSha256` → 单发复跑 → 回填。
 - 落地明细：① `gates-config.json`：`version` V1.14→V1.15；`stages.coverage.timeoutSeconds` 2700→**3600**；`stages.coverage.note` 前缀 V1.15 条目（背景 + 依据 + 阈值零变化 + 申请卡路径）；`changeLog` 前缀 V1.15 条目（授权原话 + 证据 + 强度申辩 + 哈希外部登记声明 + version 变更）。② ADR-018：修订记录新增 **V1.13** 条目（背景 / 决策 / 理由 / 备选 / 业务影响 / 影响范围 / 可替换性 / 残余风险 / 验证 + 基线链 `adc3f98b…5cfb`→`e7d57b92…87bd`→`6553fe1b…1923`）。③ README：检查项节版本行 V1.14→V1.15、超时预算节 `coverage 3600 秒〔V1.15；V1.13 起 2700 秒〕`、变更留痕新增 V1.15 条目。④ 零改动确认：`run-gates.ps1`（超时自 config 读取）、`selftest.ps1`（不依赖真实 coverage 超时字面值，201 断言不变）。
-- 验证：selftest 单跑 **201 断言 0 失败**（108s，日志 `build-output/w433-v115-selftest.log`）；单发全仓门禁 **GREEN**——`gate-report-20261204-004604.md`（RunLabel `20261203-231124-5139`，2026-12-03 23:11:24 → 2026-12-04 00:46:05，**5681s**，ExitCode 0，PASS=15 / FAIL=0 / SKIP=2 / ERROR=0 / PENDING=5）；coverage PASS overall **92.59%（16850/18198）**、core [auth 90.77% / crypto 89.74% / did 96.16% / metering-billing 95.18%]，段内实测约 **2770s**（末模块 jacoco 报告 00:39:30；旧 2700s 上限差约 70s 即超 = 与超时归因自洽，3600s 留约 23% 余量）；unitTest PASS 2022s / mutationTest PASS 69.34%（95/137）/ sast PASS 0 findings / 前端三段 PASS / secretsScan 3279 文件 0 命中 / gateSelfTest 201 断言 101s；`ConfigSha256 6553fe1b…1923` **逐字一致**。
+- 验证：selftest 单跑 **201 断言 0 失败**（108s，日志 `build-output/w433-v115-selftest.log`）；单发全仓门禁 **GREEN**——`gate-report-20261204-004604.md`（RunLabel `20261203-231124-5139`，2026-12-03 23:11:24 → 2026-12-04 00:46:05，**5681s**，ExitCode 0，PASS=15 / FAIL=0 / SKIP=2 / ERROR=0 / PENDING=5）；coverage PASS overall **92.59%（16850/18198）**、core [auth 90.77% / crypto 89.74% / did 96.16% / metering-billing 95.18%]，段内实测约 **2770s**（末模块 jacoco 报告 00:39:30；旧 2700s 上限差约 70s 即超 = 与超时归因自洽，3600s 留约 23% 余量〔分母 = 3600s 预算；等价表述 = 对最差观测 2705s 留约 33% 余量，见 ADR-018/README/config.note 口径〕）；unitTest PASS 2022s / mutationTest PASS 69.34%（95/137）/ sast PASS 0 findings / 前端三段 PASS / secretsScan 3279 文件 0 命中 / gateSelfTest 201 断言 101s；`ConfigSha256 6553fe1b…1923` **逐字一致**。
 - 后续：本变更卡关闭（六条关闭条件全部达成）；4.3.3 任务卡回到主流程 **4 视角评审**；推送 origin 待编排师指示。

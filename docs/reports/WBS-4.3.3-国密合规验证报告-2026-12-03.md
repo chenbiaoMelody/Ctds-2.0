@@ -23,7 +23,7 @@
 ### 1.2 覆盖与计数
 
 - **模块覆盖**：24 / 24，零"未判定"；判定分布 **G0=1、G1=9、G2=2、G3=12**（四项之和 = 24）。
-- **调用点**：G 类符号 161 处、P 类符号 32 处，明细 CSV 数据行 **193** 行（与 §3 明细表逐行一致）。
+- **调用点**：G 类符号 161 处、P 类符号 32 处，明细 CSV 数据行 **193** 行（与 §3 明细表逐行一致）。**P 类 32 处构成**（计数口径同 hifi §1.3：逐行扫描全部主源码行，import 与注释行同样计入、同行同符号去重）：`org.bouncycastle` **24**（全在 `common/crypto` 的 import 声明）+ `java.security.SecureRandom` **4**（crypto 2 / example-service 1 / kms 1，随机数源类型引用）+ `SecretKeySpec` **2** 与 `javax.crypto` **1**（`common/auth` HS256 鉴权基线，见 §4①）+ `MessageDigest.getInstance` **1**（`common/vector-store` 的 SHA-256 内部索引寻址，见 §4②）——即 32 处中**业务侧实际使用仅 4 处**（HS256 3 + SHA-256 1），其余 28 处为导入/类型引用。
 - **缺口**：8 条（GAP-01~GAP-08），其中 **阻塞测评 2 条**（GAP-01 传输加密、GAP-03 KMS 明文通道），其余为证据/能力缺口或观察项。
 
 ## §2 审查方法
@@ -314,6 +314,23 @@ pwsh -File scripts/compliance/crypto-usage-audit.ps1
 
 > 判定纪律：每条均引实证条款；无依据可引者一律落"需整改"，未以"看起来不严重"豁免。
 
+### 4.1 唯一入口不可绕过结论（ADR-006 §3 / §5.4）
+
+**依据条款**：ADR-006 §3「唯一入口」= 平台内 SM2/SM3/SM4 运算一律经 `com.ctds.common.crypto`；§5.4「不可绕过边界」= 全平台任何 SM2/SM3/SM4 运算不得绕过本组件自行实现，明确由 4.3.3 按国密调用路径全覆盖审查校验。
+
+**判定过程（以 §3 明细 193 行为证据面）**：
+
+| 检查 | 结果 |
+| --- | --- |
+| G1 的 9 个模块（161 处 G 类命中）是否全部经门面 | ✅ 命中符号全为 `Sm2Service` / `Sm3Service` / `Sm4Service` 与信封/密钥提供者接口（`CipherEnvelope`、`KeyProvider`、`VersionedKeyProvider`、`LocalFileKeyProvider`、`KmsKeyProvider`、`Sm2KeyPair`）；**无任何模块直接调用 BC 低层 `SM2Signer` / `SM3Digest` / `SM4Engine` 做业务运算** |
+| 是否存在自建 JCE 路径 | ✅ `Cipher.getInstance` **0 命中**、`KeyGenerator.getInstance` **0 命中**、`java.security.KeyPairGenerator` **0 命中**、`MessageDigest.getInstance("SM3")` **0 命中**；`MessageDigest.getInstance` **主源码仅 1 处**（`common/vector-store` 的 SHA-256 索引寻址，非国密面，见 §4②；另 1 处在测试辅助方法，非主源码面） |
+| G0 实现本体内部口径（hifi §1.4「另行单独审查」的落点） | ✅ `common/crypto` 内 26 处 P 类命中 = BC import 24 + `SecureRandom` 2：BC 以**轻量 API 直用**方式实现三算法、**不注册全局 JCE Provider**；`SecureRandom` 仅作 IV 与密钥材料随机源，不含算法实现 → 符合 §3（运算收敛于本组件）与 §5.4（实现只此一处） |
+| 是否存在旁路式自实现 | ✅ 无（193 条明细中不存在"业务模块内出现密码算法常量/自写 SM 运算"的迹象；本卡零 `src/main` 改动，审查基线 = 当前仓库主源码） |
+
+**结论**：**未发现绕过路径——ADR-006 §3 唯一入口成立、§5.4 不可绕过边界成立**（证据 = 本报告 §3 全量明细 + `build-output/compliance/crypto-usage-20261203-133439.csv`，可复算）。
+
+**方法边界（诚实声明）**：本审查为**静态符号级全量扫描**，不能排除运行时以反射/字符串拼接方式加载算法的情形（当前主源码无此类模式）；如需更强的动态保证，归 WBS-4.3.2 渗透与对抗测试，不在本卡范围。
+
 ## §5 算法合规测试
 
 ### 5.1 SM2（签名）
@@ -343,22 +360,26 @@ pwsh -File scripts/compliance/crypto-usage-audit.ps1
 | --- | --- |
 | 向量/锚点来源 | `ComplianceVectorTest.sm4SingleBlockMatchesGbt32907Example1`（GB/T 32907-2016 附录 A 例 1）与 `sm4OneMillionIterationChainMatchesComputedValue`（例 2，10⁶ 迭代链）；数值来源同 SM3（三重实现一致，非原文）；`Sm4ServiceV1RegressionTest`（本次补齐，B1~B4） |
 | 对应标准条目 | GB/T 32907-2016 附录 A 例 1 / 例 2；组件实现 = SM4/GCM/NoPadding（AEAD），12B 随机 IV，`CTSE` v1/v2 信封（v2 追加 4B 密钥版本） |
-| 覆盖项 | 单块标准示例；10⁶ 迭代链；组件自洽往返；**v1 版式**（第 5 字节 = `0x01`、总长 = 4+1+12+明文+16）；v1 解密回原文；两次加密 IV/body 互异；v1↔v2 差异仅 4B 密钥版本段 |
+| 覆盖项 | 单块标准示例；10⁶ 迭代链；组件自洽往返；**v1 版式**（第 5 字节 = `0x01`、总长 = 4+1+12+明文+16）；v1 解密回原文；两次加密 IV/body 互异；v1↔v2 差异仅 4B 密钥版本段（构造侧同一 IV/body 逐字节对照：去掉版本段后 IV + 密文 + 标签完全一致） |
 | 未覆盖项 | 标准原文逐字核对（GAP-02）；CBC/CTR 等其他模式（组件只用 GCM，无需覆盖）；按算法/分支的覆盖率切片（GAP-05） |
 | 结论 | **有条件达标**（条件 = 示例数值为三重实现交叉一致；原文核对待补） |
 
 **本次测试执行证据**（2026-12-03 编码段）：
 
-- `mvn -B -ntp -pl common/crypto test checkstyle:check` → **67 例全绿、0 失败 0 跳过、checkstyle 0 违规、BUILD SUCCESS**（含新增 SM2 锚点 7 例、SM4 v1 回归 4 例）。
-- 测试先行留痕：新增用例首跑红相 = 4 个锚点断言失败 + 2 个锚点验签异常（占位常量），回填实际值后转绿；SM4 v1 回归 4 例首跑即绿（实现已在，无主源码改动，性质 = 回归固化）。
+- `mvn -B -ntp -pl common/crypto test checkstyle:check` → **67 例全绿、0 失败 0 跳过、checkstyle 0 违规、BUILD SUCCESS**（含新增 SM2 锚点 7 例、SM4 v1 回归 4 例）。**Surefire 摘录（2026-12-04 评审修复批复跑，B4 断言强化后）**：`Tests run: 67, Failures: 0, Errors: 0, Skipped: 0`；其中 `ComplianceVectorTest` = `Tests run: 12`、`Sm4ServiceV1RegressionTest` = `Tests run: 4`；checkstyle `0 violations`。
+- 测试先行留痕（红相 6 例，逐例留痕）：A2 四条锚点断言首跑失败——`sm2AnchorPublicKeyMatchesLockedValue` / `sm2AnchorSignatureRMatchesLockedValue` / `sm2AnchorSignatureSMatchesLockedValue` / `sm2AnchorMessageDigestMatchesLockedValue`（占位常量 vs 实际计算值）；A3 `sm2AnchorSignatureVerifiesThroughFacade` 与 A4 `tamperedSm2AnchorSignatureIsRejected` 首跑异常（占位公钥非合法 hex → `CRYPTO_INPUT_INVALID`），回填实际值后转绿。**诚实说明**：A4 的"篡改后验签为 false"判别力**未由红相演示**（其红因是入参校验失败，非断言逻辑被触发），该判别力由绿相断言正向保证（篡改 r / 篡改 s 各一条）。
+- 红相原始输出（`build-output/w433-red.log` 等）为 gitignored 时点产物，已不在工作区；上述用例名与计数为可核留痕（与任务卡 §七 编码段、日志 `-1552` 记载一致）。
+- SM4 v1 回归 4 例首跑即绿（实现已在，无主源码改动，性质 = 回归固化，未伪造红相）。
 
 ## §6 缺口清单
 
+> **编号体系说明**：`GAP-nn` 为**本报告**缺口编号（GAP-01~08），与 `docs/domain/等保三级控制项映射清单.md` 的 `G-nn`（G-01 传输加密等）**是两套编号**，请勿混用；对应关系在各行括注。
+
 | 编号 | 事实 | 性质 | 承接对象 | 是否阻塞测评 |
 | --- | --- | --- | --- | --- |
-| GAP-01 | 传输加密（国密 TLS/TLCP）无实现且无显式工作包（等保 G-01） | 已登记缺口 → 需整改 | 部署/运维批次 | **是** |
-| GAP-02 | SM3/SM4 标准示例数值为三重实现交叉一致，未与标准原文逐字核对 | 证据缺口 | 测评资料准备批次（原文可得时） | 否 |
-| GAP-03 | KMS ↔ 业务内网明文 HTTP | 已登记缺口 → 需评估 | KMS 通道加固卡 | **是** |
+| GAP-01 | 传输加密（国密 TLS/TLCP）无实现且无显式工作包（等保 **G-01** 的 TLS 部分） | 已登记缺口 → 需整改 | 部署/运维批次 | **是** |
+| GAP-02 | SM3/SM4 标准示例数值为三重实现交叉一致，未与标准原文逐字核对（既有等保清单 `:48`「组件已实现并过国标向量测试」措辞偏强，以本报告口径为准，待测评资料批次回溯改写） | 证据缺口 | 测评资料准备批次（原文可得时） | 否 |
+| GAP-03 | KMS ↔ 业务内网明文 HTTP（等保 **G-01** 的组件↔KMS 明文合并项，非等保 G-03） | 已登记缺口 → 需评估 | KMS 通道加固卡 | **是** |
 | GAP-04 | SM2 跨实现互操作未做（本机无 OpenSSL / Python gmssl） | 能力缺口 | 环境具备后另卡补做 | 否 |
 | GAP-05 | 无按算法/分支的覆盖率统计（现有 jacoco 为模块级） | 证据缺口 | 后续质量批次（可选） | 否 |
 | GAP-06 | 交付"接收方密钥分发"未实现 | 能力缺口（非合规违规） | 后续交付域卡 | 否 |
