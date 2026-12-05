@@ -16,14 +16,17 @@
   pressure source, this is NOT a long steady-state run and NOT distributed.
 
   SAFETY: -Path is whitelisted to the two read endpoints; -BaseUrl host must be
-  localhost / 127.0.0.1 (demo or production hosts are rejected with exit 2).
-  The script does NOT judge the 500ms budget - it only produces numbers
-  (hifi §3.5 / DB-145 lesson: no wall-clock assertion inside the tool).
+  localhost / 127.0.0.1 (demo or production hosts are rejected with exit 2);
+  HTTP redirects are disabled so the identity headers can never be carried to an
+  off-whitelist host. The script does NOT judge the 500ms budget - it only
+  produces numbers (hifi §3.5 / DB-145 lesson: no wall-clock assertion inside).
 
-  EXIT CODES: 0 = all levels completed (not a pass/fail verdict)
+  EXIT CODES: 0 = all levels completed, no unstable level (not a pass/fail verdict)
               2 = parameter / whitelist violation
-              3 = target unreachable (first probe or warmup failed)
+              3 = target unreachable (first probe or FIRST warmup request failed),
+                  no samples collected, or ThreadJob module missing
               4 = result JSON write failure
+              5 = JSON written but at least one level had errorRate > 5% (unstable)
 
 .PARAMETER BaseUrl
   Target base URL, e.g. http://127.0.0.1:18084
@@ -38,7 +41,10 @@
   X-Ctds-Subject identity header (bench ADMITTED subject number)
 
 .PARAMETER Roles
-  X-Ctds-Roles header (default catalog.read => provider role holds it)
+  X-Ctds-Roles header = ROLE NAME, not a permission code (default 'provider'; the
+  bench subject acts as provider, which holds catalog.read). Passing a permission
+  code such as 'catalog.read' resolves to an empty permission set -> 403 -> the run
+  would look like "target unreachable".
 
 .EXAMPLE
   pwsh -File scripts/benchmark/load-ramp.ps1 -BaseUrl http://127.0.0.1:18084 `
@@ -51,7 +57,7 @@ param(
     [string] $Path = '/api/v1/data-products',
     [string] $Query = 'keyword=基准检索关键词&pageNum=1&pageSize=10',
     [string] $Subject = 'S20261205000999',
-    [string] $Roles = 'catalog.read',
+    [string] $Roles = 'provider',
     [int[]] $Levels = @(1, 5, 10, 25, 50),
     [int] $DurationSeconds = 30,
     [int] $MaxSamplesPerLevel = 300,
@@ -112,6 +118,8 @@ $headers['X-Ctds-Roles'] = $Roles
 function New-ProbeClient {
     $handler = [System.Net.Http.SocketsHttpHandler]::new()
     $handler.MaxConnectionsPerServer = 1024
+    # Never follow redirects: identity headers must not travel to an off-whitelist host.
+    $handler.AllowAutoRedirect = $false
     $client = [System.Net.Http.HttpClient]::new($handler)
     $client.Timeout = [TimeSpan]::FromSeconds($TimeoutSeconds)
     return $client
@@ -161,6 +169,7 @@ $worker = {
     param([hashtable] $Context)
     $handler = [System.Net.Http.SocketsHttpHandler]::new()
     $handler.MaxConnectionsPerServer = [math]::Max(16, $Context.SampleCap)
+    $handler.AllowAutoRedirect = $false
     $client = [System.Net.Http.HttpClient]::new($handler)
     $client.Timeout = [TimeSpan]::FromSeconds($Context.TimeoutSeconds)
 
@@ -227,6 +236,7 @@ function Get-Median {
 # ---------------------------------------------------------------------------
 $levelResults = [System.Collections.Generic.List[object]]::new()
 $summary = [System.Collections.Generic.List[object]]::new()
+$hasUnstableLevel = $false
 
 foreach ($concurrency in $Levels) {
     $perWorkerCap = [int] [math]::Ceiling($MaxSamplesPerLevel / $concurrency)
@@ -240,11 +250,17 @@ foreach ($concurrency in $Levels) {
             $warmFailed = 0
             for ($w = 1; $w -le $WarmupRequests; $w++) {
                 $warm = Send-OneRequest -Client $warmClient
-                if ($warm.statusCode -ne 200 -or $warm.bodyCode -ne '0') { $warmFailed++ }
+                if ($warm.statusCode -ne 200 -or $warm.bodyCode -ne '0') {
+                    $warmFailed++
+                    if ($w -eq 1) {
+                        $warmClient.Dispose()
+                        Fail 3 "First warm-up request failed at concurrency=$concurrency repeat=$repeatIndex (status=$($warm.statusCode) bodyCode='$($warm.bodyCode)')."
+                    }
+                }
             }
             $warmClient.Dispose()
-            if ($warmFailed -eq $WarmupRequests) {
-                Fail 3 "All $WarmupRequests warm-up requests failed at concurrency=$concurrency repeat=$repeatIndex."
+            if ($warmFailed -gt 0) {
+                Write-Host "[warn] $warmFailed of $WarmupRequests warm-up requests failed at concurrency=$concurrency repeat=$repeatIndex (discarded samples; first request succeeded)."
             }
         }
 
@@ -282,6 +298,7 @@ foreach ($concurrency in $Levels) {
         $p95 = Get-Percentile -Sorted $sorted -Percentile 0.95
         $p99 = Get-Percentile -Sorted $sorted -Percentile 0.99
         $unstable = $errorRate -gt 0.05
+        if ($unstable) { $hasUnstableLevel = $true }
 
         $levelResults.Add([ordered]@{
             concurrency     = $concurrency
@@ -341,7 +358,7 @@ $document = [ordered]@{
         warmupScope         = 'per repeat (discarded)'
     }
     boundary    = [ordered]@{
-        pressureSource = 'same-host-async-httpclient'
+        pressureSource = 'same-host-multithread-httpclient'
         steadyState    = $false
         longRun        = $false
         distributed    = $false
@@ -364,5 +381,9 @@ try {
 }
 catch {
     Fail 4 "[ramp] result json write failed: $($_.Exception.Message)"
+}
+if ($hasUnstableLevel) {
+    Write-Host '[ramp] exit 5: at least one level is unstable (errorRate > 5%). Results are written, but this run must NOT be used for capacity or acceptance judgement.'
+    exit 5
 }
 exit 0

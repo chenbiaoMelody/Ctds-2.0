@@ -6,7 +6,7 @@
 .DESCRIPTION
   Three sub-commands against a DEDICATED bench schema only:
     seed     - run scripts/benchmark/catalog-seed.sql (10k datasets + 10k products)
-    verify   - four dataset assertions (rows / products / keyword hit / category spread)
+    verify   - four dataset assertions (rows / products / keyword hit / category spread; A4 carries two conditions: 24 category rows AND spread <= 1)
     cleanup  - guard first ("non-benchmark rows in segment must be zero"), then delete
                within benchmark marker domain only, then verify zero remaining
 
@@ -27,7 +27,7 @@
 
   EXIT CODES:
     0 = success
-    1 = seed/verify assertion failure
+    1 = seed/verify assertion failure, or cleanup delete batch failure (whole batch rolled back)
     2 = parameter / whitelist / password-channel violation
     3 = abort: guard tripped (cleanup) or channel unavailable
     4 = post-cleanup verification not zero, or result file write failure
@@ -82,6 +82,10 @@ function Fail {
 if ($DbName -notmatch '^ctds_bench_[a-z0-9_]+$') {
     Fail 2 "DbName '$DbName' rejected: only ctds_bench_* schemas are allowed (demo/production schemas are off limits)."
 }
+$AllowedDbHosts = @('localhost', '127.0.0.1')
+if ($AllowedDbHosts -notcontains $DbHost) {
+    Fail 2 "DbHost '$DbHost' rejected: only localhost / 127.0.0.1 (the MySQL client runs inside the container; any other host would ship the password elsewhere)."
+}
 $BenchPassword = $env:CTDS_BENCH_DB_PASSWORD
 if ([string]::IsNullOrEmpty($BenchPassword)) {
     Fail 2 'CTDS_BENCH_DB_PASSWORD is not set (password channel = environment variable only).'
@@ -91,6 +95,9 @@ if ($RowTotal -lt 1 -or $PerSpace -lt 1 -or $SpaceBase -lt 1) {
 }
 if ([string]::IsNullOrWhiteSpace($DbContainer)) {
     $DbContainer = if ([string]::IsNullOrWhiteSpace($env:CTDS_BENCH_DB_CONTAINER)) { 'sc-mysql' } else { $env:CTDS_BENCH_DB_CONTAINER }
+}
+if ($DbContainer -notmatch '^[A-Za-z0-9][A-Za-z0-9_.-]{0,62}$') {
+    Fail 2 "DbContainer '$DbContainer' rejected: expected a docker container name."
 }
 if ($null -eq (Get-Command docker -ErrorAction SilentlyContinue)) {
     Fail 3 'docker CLI not found; the bench executor uses the MySQL client inside the database container.'
@@ -181,13 +188,17 @@ function Invoke-Verify {
     $keywordHit = [int]$lines[2]
     $categoryRows = @()
     if ($lines.Count -gt 3) { $categoryRows = $lines[3..($lines.Count - 1)] }
+    $categoryCount = $categoryRows.Count
     $maxDeviation = Get-CategorySpreadMaxDeviation -Rows $categoryRows
+    # A4 must fail on an empty/partial category result: a blank result would otherwise
+    # yield deviation 0.0 and pass vacuously (hifi V1.1 §2.3).
+    $categorySpreadOk = ($categoryCount -eq 24 -and $maxDeviation -le 1)
 
     $assertions = @(
         [pscustomobject]@{ Id = 'A1'; Name = 'datasets in segment'; Expected = $RowTotal; Actual = $datasets; Pass = ($datasets -eq $RowTotal) },
         [pscustomobject]@{ Id = 'A2'; Name = 'products in segment'; Expected = $RowTotal; Actual = $products; Pass = ($products -eq $RowTotal) },
         [pscustomobject]@{ Id = 'A3'; Name = 'keyword hits'; Expected = $expectedKeywordHit; Actual = $keywordHit; Pass = ($keywordHit -eq $expectedKeywordHit) },
-        [pscustomobject]@{ Id = 'A4'; Name = 'category spread max deviation (<=1)'; Expected = 1; Actual = $maxDeviation; Pass = ($maxDeviation -le 1) }
+        [pscustomobject]@{ Id = 'A4'; Name = 'category rows=24 and spread max deviation (<=1)'; Expected = '24 rows / <=1'; Actual = "$categoryCount rows / $maxDeviation"; Pass = $categorySpreadOk }
     )
 
     Write-Host "[verify] db=$DbName space=$SpaceBase..$SpaceEnd"
@@ -209,10 +220,11 @@ function Invoke-Verify {
         command = 'verify'
         generatedAt = (Get-Date).ToString('yyyy-MM-ddTHH:mm:sszzz')
         target = [ordered]@{ dbName = $DbName; spaceBase = $SpaceBase; spaceEnd = $SpaceEnd }
-        expected = [ordered]@{ datasets = $RowTotal; products = $RowTotal; keywordHit = $expectedKeywordHit; categorySpreadMaxDeviation = 1 }
+        expected = [ordered]@{ datasets = $RowTotal; products = $RowTotal; keywordHit = $expectedKeywordHit; categoryCount = 24; categorySpreadMaxDeviation = 1 }
         datasets = $datasets
         products = $products
         keywordHit = $keywordHit
+        categoryCount = $categoryCount
         categorySpreadMaxDeviation = $maxDeviation
         verdict = $(if ($allPass) { 'PASS' } else { 'FAIL' })
         assertions = $assertions
@@ -238,41 +250,51 @@ function Invoke-Cleanup {
     if ($firstDelete -le 0) {
         Fail 3 '[cleanup] cleanup SQL layout unexpected: guard block or delete block not found.'
     }
-    $guardBlock = $statements[0..($firstDelete - 1)]
-    $deleteBlock = $statements[$firstDelete..($statements.Count - 1)]
+    # The delete block starts at START TRANSACTION when present, so the whole batch
+    # (BEGIN ... COMMIT) travels in one mysql session and rolls back as a unit.
+    $deleteStart = $firstDelete
+    if ($statements[$firstDelete - 1] -match '(?i)^START\s+TRANSACTION$') { $deleteStart = $firstDelete - 1 }
+    if ($deleteStart -le 0) {
+        Fail 3 '[cleanup] cleanup SQL layout unexpected: guard block or delete block not found.'
+    }
+    $guardBlock = $statements[0..($deleteStart - 1)]
+    $deleteBlock = $statements[$deleteStart..($statements.Count - 1)]
 
     # 1) Guard + pre-delete counts: nothing is deleted until the guard passes.
     $pre = Invoke-MysqlBatch -SqlText (($guardBlock -join ";`n") + ';') -Label 'cleanup-guard'
-    if ($pre.Count -lt 4) {
+    if ($pre.Count -lt 5) {
         Fail 3 "[cleanup] guard output unexpected ($($pre.Count) lines); aborting without any delete."
     }
     $nonBenchDatasets = [int]$pre[0]
     $nonBenchProducts = [int]$pre[1]
-    $datasetsBefore = [int]$pre[2]
-    $productsBefore = [int]$pre[3]
+    $orphanProducts = [int]$pre[2]
+    $datasetsBefore = [int]$pre[3]
+    $productsBefore = [int]$pre[4]
 
     Write-Host "[cleanup] db=$DbName space=$SpaceBase..$SpaceEnd"
-    Write-Host "[cleanup] guard: non_benchmark_datasets=$nonBenchDatasets non_benchmark_products=$nonBenchProducts (both must be 0)"
-    if ($nonBenchDatasets -gt 0 -or $nonBenchProducts -gt 0) {
-        Write-Host '[cleanup] GUARD TRIPPED - segment holds non-benchmark business rows. ZERO deletes performed.'
+    Write-Host "[cleanup] guard: non_benchmark_datasets=$nonBenchDatasets non_benchmark_products=$nonBenchProducts orphan_products=$orphanProducts (all must be 0)"
+    if ($nonBenchDatasets -gt 0 -or $nonBenchProducts -gt 0 -or $orphanProducts -gt 0) {
+        Write-Host '[cleanup] GUARD TRIPPED - segment holds non-benchmark or orphan rows. ZERO deletes performed.'
         $detailSql = @(
             "SELECT data_no, name FROM dataset WHERE space_id BETWEEN $SpaceBase AND $SpaceEnd AND (data_no NOT LIKE 'DSBENCH%' OR name NOT LIKE '基准资源-%') LIMIT 5;",
-            "SELECT p.product_name FROM data_product p JOIN dataset d ON p.dataset_id = d.id WHERE d.space_id BETWEEN $SpaceBase AND $SpaceEnd AND p.product_name NOT LIKE '基准产品-%' LIMIT 5;"
+            "SELECT p.product_name FROM data_product p JOIN dataset d ON p.dataset_id = d.id WHERE d.space_id BETWEEN $SpaceBase AND $SpaceEnd AND p.product_name NOT LIKE '基准产品-%' LIMIT 5;",
+            "SELECT COALESCE(p.product_name, '<null>'), COALESCE(p.dataset_id, '<null>') FROM data_product p LEFT JOIN dataset d ON p.dataset_id = d.id WHERE p.dataset_id IS NULL OR p.product_name IS NULL OR d.id IS NULL LIMIT 5;"
         ) -join "`n"
         $detail = Invoke-MysqlBatch -SqlText $detailSql -Label 'cleanup-guard-detail'
         foreach ($row in $detail) { Write-Host "  sample: $row" }
         exit 3
     }
 
-    Write-Host "[cleanup] will delete: datasets=$datasetsBefore products=$productsBefore (benchmark marker domain only)"
+    Write-Host "[cleanup] will delete: datasets=$datasetsBefore products=$productsBefore (benchmark marker domain only, single transaction)"
     $post = Invoke-MysqlBatch -SqlText (($deleteBlock -join ";`n") + ';') -Label 'cleanup-delete'
-    if ($post.Count -lt 2) {
+    if ($post.Count -lt 3) {
         Fail 4 "[cleanup] post-verify output unexpected ($($post.Count) lines); cleanup not confirmed."
     }
-    $remainingDatasets = [int]$post[$post.Count - 2]
-    $remainingProducts = [int]$post[$post.Count - 1]
-    Write-Host "[cleanup] remaining: datasets=$remainingDatasets products=$remainingProducts (both must be 0)"
-    if ($remainingDatasets -ne 0 -or $remainingProducts -ne 0) {
+    $remainingDatasets = [int]$post[$post.Count - 3]
+    $remainingProducts = [int]$post[$post.Count - 2]
+    $remainingOrphans = [int]$post[$post.Count - 1]
+    Write-Host "[cleanup] remaining: datasets=$remainingDatasets products=$remainingProducts orphan=$remainingOrphans (all must be 0)"
+    if ($remainingDatasets -ne 0 -or $remainingProducts -ne 0 -or $remainingOrphans -ne 0) {
         Fail 4 '[cleanup] cleanup incomplete - do not sign off.'
     }
     Write-Host '[cleanup] OK: guard passed, marker-domain delete done, segment empty.'
