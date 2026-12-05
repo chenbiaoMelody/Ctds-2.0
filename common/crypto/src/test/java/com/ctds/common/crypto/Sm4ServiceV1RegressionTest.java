@@ -19,7 +19,6 @@ import org.junit.jupiter.api.io.TempDir;
 class Sm4ServiceV1RegressionTest {
 
     private static final String KEY_REF = "regression-v1";
-    private static final byte[] KEY_16 = "0123456789abcdef".getBytes(StandardCharsets.US_ASCII);
     private static final byte[] PLAINTEXT = "v1 信封回归样本".getBytes(StandardCharsets.UTF_8);
 
     @TempDir
@@ -61,26 +60,40 @@ class Sm4ServiceV1RegressionTest {
 
     @Test
     void v1AndV2DifferOnlyByFourByteKeyVersionSegment() throws IOException {
-        // B4：v2 = magic4 + ver1 + 密钥版本4 + IV12 + body；去掉 4B 版本段后与 v1 结构口径一致
+        // B4：v2 = magic4 + ver1 + 密钥版本4 + IV12 + body；去掉 4B 版本段后与 v1 逐字节一致
         final byte[] v1 = localSm4().encrypt(PLAINTEXT, KEY_REF);
         final byte[] v2 = new Sm4Service(new SingleVersionKeys()).encrypt(PLAINTEXT, KEY_REF);
 
+        // 端到端：版本位、头部长度、总长差、密钥版本号
         assertThat(v1[CipherEnvelope.MAGIC.length]).isEqualTo(CipherEnvelope.VERSION_V1);
         assertThat(v2[CipherEnvelope.MAGIC.length]).isEqualTo(CipherEnvelope.VERSION_V2);
+        assertThat(CipherEnvelope.headerLenOf(v1)).isEqualTo(CipherEnvelope.HEADER_LEN);
+        assertThat(CipherEnvelope.headerLenOf(v2)).isEqualTo(CipherEnvelope.HEADER_LEN_V2);
         assertThat(v2.length).isEqualTo(v1.length + CipherEnvelope.KEY_VERSION_LEN);
-        assertThat(Arrays.copyOfRange(v2, 0, CipherEnvelope.MAGIC.length))
-                .isEqualTo(Arrays.copyOfRange(v1, 0, CipherEnvelope.MAGIC.length));
-        // 去掉 v2 的 4B 密钥版本段后：IV 段长度一致、body（密文+GCM 标签）长度一致
-        assertThat(CipherEnvelope.ivOf(v2)).hasSize(CipherEnvelope.IV_LEN);
-        assertThat(v2.length - CipherEnvelope.HEADER_LEN_V2)
-                .isEqualTo(v1.length - CipherEnvelope.HEADER_LEN);
+        assertThat(CipherEnvelope.keyVersionOf(v1)).isEqualTo(-1);
         assertThat(CipherEnvelope.keyVersionOf(v2)).isEqualTo(1);
+
+        // 构造侧逐字节对照：同一 IV + 同一 body 分别构造 v1 / v2
+        final byte[] iv = CipherEnvelope.ivOf(v1);
+        final byte[] body = CipherEnvelope.bodyOf(v1);
+        final byte[] constructedV1 = CipherEnvelope.build(iv, body);
+        final byte[] constructedV2 = CipherEnvelope.buildV2(iv, 1, body);
+        // 反证 ivOf / bodyOf / build 三者自洽（构造结果与原信封逐字节相同）
+        assertThat(constructedV1).isEqualTo(v1);
+        // 去掉 v2 的 4B 密钥版本段后，IV 段 + body（密文 + GCM 标签）与 v1 逐字节一致
+        final int v1IvOffset = CipherEnvelope.HEADER_LEN - CipherEnvelope.IV_LEN;
+        final int v2IvOffset = CipherEnvelope.HEADER_LEN_V2 - CipherEnvelope.IV_LEN;
+        assertThat(Arrays.copyOfRange(constructedV2, v2IvOffset, constructedV2.length))
+                .isEqualTo(Arrays.copyOfRange(constructedV1, v1IvOffset, constructedV1.length));
+        // 魔数段相同、版本位不同（差异仅此两处 + 4B 版本段）
+        assertThat(Arrays.copyOfRange(constructedV2, 0, CipherEnvelope.MAGIC.length))
+                .isEqualTo(Arrays.copyOfRange(constructedV1, 0, CipherEnvelope.MAGIC.length));
     }
 
     private Sm4Service localSm4() throws IOException {
         final Path keyFile = tempDir.resolve("regression.keys");
         Files.writeString(keyFile,
-                KEY_REF + "=" + Base64.getEncoder().encodeToString(KEY_16) + System.lineSeparator(),
+                KEY_REF + "=" + Base64.getEncoder().encodeToString(TestKeys.KEY_16) + System.lineSeparator(),
                 StandardCharsets.UTF_8);
         return new Sm4Service(LocalFileKeyProvider.fromFile(keyFile));
     }
@@ -90,12 +103,12 @@ class Sm4ServiceV1RegressionTest {
 
         @Override
         public byte[] sm4Key(final String keyRef) {
-            return KEY_16.clone();
+            return TestKeys.KEY_16.clone();
         }
 
         @Override
         public byte[] sm4Key(final String keyRef, final int version) {
-            return KEY_16.clone();
+            return TestKeys.KEY_16.clone();
         }
 
         @Override
