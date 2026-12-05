@@ -2,9 +2,26 @@ package com.ctds.common.crypto;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import java.io.IOException;
+import java.math.BigInteger;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
+import java.security.SecureRandom;
+import org.bouncycastle.asn1.gm.GMNamedCurves;
+import org.bouncycastle.asn1.x9.X9ECParameters;
+import org.bouncycastle.crypto.CryptoException;
 import org.bouncycastle.crypto.digests.SM3Digest;
 import org.bouncycastle.crypto.engines.SM4Engine;
+import org.bouncycastle.crypto.params.ECDomainParameters;
+import org.bouncycastle.crypto.params.ECPrivateKeyParameters;
 import org.bouncycastle.crypto.params.KeyParameter;
+import org.bouncycastle.crypto.params.ParametersWithID;
+import org.bouncycastle.crypto.params.ParametersWithRandom;
+import org.bouncycastle.crypto.signers.SM2Signer;
+import org.bouncycastle.crypto.signers.StandardDSAEncoding;
+import org.bouncycastle.util.BigIntegers;
+import org.bouncycastle.util.encoders.Hex;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 
@@ -19,12 +36,39 @@ import org.junit.jupiter.api.Timeout;
  *   ③ Python gmssl（纯 Python 实现，venv 独立计算）
  * 单块示例与 ①②③ 及公开广泛记载的 GB/T 32907 例1 / GB/T 32905 例1、例2 一致；
  * 1e6 迭代链值以三实现一致计算值为准（AI 记忆值与计算值不符时，信计算不信记忆——教训登记日志）。
- * 【遗留义务】标准原文逐字核对由 4.3.3（国密合规验证）补齐；SM2 固定 k 标准示例向量同因原文不可达
- * 未凭记忆写入，SM2 正确性以 B4/B5 双向用例 + C1C3C2/DER 结构断言 + 外部测评兜底。
+ * 【遗留义务 → 已登记 GAP-02】标准原文逐字核对在 4.3.3（国密合规验证）**未补齐**，已登记为 GAP-02
+ * （承接 = 测评资料准备批次；见 docs/reports/WBS-4.3.3-国密合规验证报告-2026-12-03.md §6）；
+ * SM2 固定 k 标准示例向量同因原文不可达未凭记忆写入，SM2 正确性以双向用例 + C1C3C2/DER 结构断言 + 外部测评兜底。
  */
 class ComplianceVectorTest {
 
     private static final byte[] GB_KEY = hex("0123456789abcdeffedcba9876543210");
+
+    // ===== SM2 回归基准线（WBS-4.3.3 hifi §4.1，Q2-A；A1~A4）=====
+    // 【来源声明（三重红线，hifi §4.1）】
+    // 1. 锚点由本测试侧用 BouncyCastle SM2Signer 独立构造（固定私钥 + 固定随机数流 + 固定消息），
+    //    不经 Sm2Service 门面（门面未开放固定 k 入口，为其开口即改主源码，超本卡范围）——
+    //    本锚点覆盖 BC 算法行为，**不代表门面确定性**；门面与锚点算法口径一致由 A3 验证。
+    // 2. 本锚点是本项目自造固定值的回归基准线，**不是 GB/T 32918 附录示例，不得表述为标准向量**。
+    // 3. 下列十六进制值全部由本测试运行实际算出后回填（占位值先跑红、取实际值再锁定），
+    //    无任何凭记忆誊写（含私钥、公钥、r/s、摘要）。
+    private static final String SM2_ANCHOR_D_HEX =
+            "3f2a1c8e5b7d90462ae3f1c0b9d87a6c5e4f3021d8b7a695c4e3f2017d6b5a49";
+    private static final String SM2_USER_ID_TEXT = "1234567812345678";
+    private static final byte[] SM2_ANCHOR_MESSAGE =
+            "CTDS-WBS-4.3.3-SM2-ANCHOR-V1".getBytes(StandardCharsets.US_ASCII);
+    private static final String SM2_ANCHOR_PUBLIC_KEY_HEX =
+            "0497807e0776a138506164402360aacc42b77ac263df9665672d56595be2bdf87"
+                    + "0c62bda2b85056134d72dec7b63888eae6bd1c0d8c81d1ab4351b9926df1bed41";
+    private static final String SM2_ANCHOR_R_HEX =
+            "0c1b032a6b70cceedc10d6135c3cf3ea9cd10825538160e65c84106870a6cb1e";
+    private static final String SM2_ANCHOR_S_HEX =
+            "45cafea842ee0571ec93f72bef5cde39198d45d1900759ddc34ea476093fd066";
+    private static final String SM2_ANCHOR_SM3_HEX =
+            "ce75a51f5451b06e7834d3a5369f5d1997fc01ecb748a97c23579c55ff188a15";
+    private static final X9ECParameters SM2_X9 = GMNamedCurves.getByName("sm2p256v1");
+    private static final ECDomainParameters SM2_DOMAIN = new ECDomainParameters(
+            SM2_X9.getCurve(), SM2_X9.getG(), SM2_X9.getN(), SM2_X9.getH());
 
     @Test
     void sm3MatchesGbt32905Examples() {
@@ -95,5 +139,126 @@ class ComplianceVectorTest {
         final Sm4Service sm4 = new Sm4Service(new TestKeys());
         final byte[] envelope = sm4.encrypt(GB_KEY, TestKeys.KEY_REF);
         assertThat(sm4.decrypt(envelope, TestKeys.KEY_REF)).isEqualTo(GB_KEY.clone());
+    }
+
+    @Test
+    void sm2AnchorSignatureIsDeterministic() {
+        // A1：同一 (d, k, M) 两次签名逐字节一致（确定性成立，否则锚点无意义）
+        assertThat(anchorSignature()).isEqualTo(anchorSignature());
+    }
+
+    @Test
+    void sm2AnchorPublicKeyMatchesLockedValue() {
+        // A2：公钥点 (x,y) 与锁定值逐字节一致（防曲线/参数漂移）
+        assertThat(anchorPublicKeyHex()).isEqualTo(SM2_ANCHOR_PUBLIC_KEY_HEX);
+    }
+
+    @Test
+    void sm2AnchorSignatureRMatchesLockedValue() {
+        // A2：签名 r 与锁定值逐字节一致
+        assertThat(anchorSignaturePart(0)).isEqualTo(SM2_ANCHOR_R_HEX);
+    }
+
+    @Test
+    void sm2AnchorSignatureSMatchesLockedValue() {
+        // A2：签名 s 与锁定值逐字节一致
+        assertThat(anchorSignaturePart(1)).isEqualTo(SM2_ANCHOR_S_HEX);
+    }
+
+    @Test
+    void sm2AnchorMessageDigestMatchesLockedValue() {
+        // hifi §4.1 记录项：固定消息的 SM3 摘要（摘要本身即 GB/T 32905 定义域，非猜测值）
+        assertThat(new Sm3Service().digestHex(SM2_ANCHOR_MESSAGE)).isEqualTo(SM2_ANCHOR_SM3_HEX);
+    }
+
+    @Test
+    void sm2AnchorSignatureVerifiesThroughFacade() {
+        // A3：生产门面 verify 对锚点签名/锁定公钥 == true（门面与锚点算法口径一致）
+        assertThat(new Sm2Service().verify(
+                SM2_ANCHOR_MESSAGE, anchorSignature(), SM2_ANCHOR_PUBLIC_KEY_HEX)).isTrue();
+    }
+
+    @Test
+    void tamperedSm2AnchorSignatureIsRejected() {
+        // A4：篡改 r 或 s 末字节（保持 DER 结构合法）→ verify == false（验签非恒真，防空断言）
+        final Sm2Service service = new Sm2Service();
+        assertThat(service.verify(SM2_ANCHOR_MESSAGE, signatureWithTamperedPart(0), SM2_ANCHOR_PUBLIC_KEY_HEX))
+                .isFalse();
+        assertThat(service.verify(SM2_ANCHOR_MESSAGE, signatureWithTamperedPart(1), SM2_ANCHOR_PUBLIC_KEY_HEX))
+                .isFalse();
+    }
+
+    private static String anchorPublicKeyHex() {
+        final BigInteger d = new BigInteger(1, hex(SM2_ANCHOR_D_HEX));
+        return Hex.toHexString(SM2_DOMAIN.getG().multiply(d).normalize().getEncoded(false));
+    }
+
+    private static byte[] anchorSignature() {
+        final BigInteger d = new BigInteger(1, hex(SM2_ANCHOR_D_HEX));
+        final SM2Signer signer = new SM2Signer();
+        // 固定 k：注入确定性随机数流（同一 (d, k, M) 必得同一 DER 签名）
+        signer.init(true, new ParametersWithID(new ParametersWithRandom(
+                new ECPrivateKeyParameters(d, SM2_DOMAIN), new DeterministicSecureRandom()),
+                SM2_USER_ID_TEXT.getBytes(StandardCharsets.US_ASCII)));
+        signer.update(SM2_ANCHOR_MESSAGE, 0, SM2_ANCHOR_MESSAGE.length);
+        try {
+            return signer.generateSignature();
+        } catch (final CryptoException e) {
+            throw new IllegalStateException("锚点签名生成失败", e);
+        }
+    }
+
+    private static BigInteger[] anchorRs() {
+        try {
+            return StandardDSAEncoding.INSTANCE.decode(SM2_DOMAIN.getN(), anchorSignature());
+        } catch (final IOException e) {
+            throw new IllegalStateException("锚点签名解码失败", e);
+        }
+    }
+
+    private static String anchorSignaturePart(final int index) {
+        return Hex.toHexString(BigIntegers.asUnsignedByteArray(32, anchorRs()[index]));
+    }
+
+    private static byte[] signatureWithTamperedPart(final int index) {
+        final BigInteger[] rs = anchorRs();
+        final byte[] raw = BigIntegers.asUnsignedByteArray(32, rs[index]);
+        raw[raw.length - 1] ^= 0x01;
+        final BigInteger[] tampered = {rs[0], rs[1]};
+        tampered[index] = new BigInteger(1, raw);
+        try {
+            return StandardDSAEncoding.INSTANCE.encode(SM2_DOMAIN.getN(), tampered[0], tampered[1]);
+        } catch (final IOException e) {
+            throw new IllegalStateException("篡改签名编码失败", e);
+        }
+    }
+
+    /**
+     * 测试侧确定性随机数流：同一实例调用序列固定，跨运行逐字节一致（使 SM2 签名 k 固定）。
+     * 仅用于构造回归锚点，不参与任何生产密码运算（src/test 范围）。
+     */
+    private static final class DeterministicSecureRandom extends SecureRandom {
+
+        private static final long serialVersionUID = 1L;
+        private long counter;
+
+        @Override
+        public void nextBytes(final byte[] bytes) {
+            int offset = 0;
+            while (offset < bytes.length) {
+                final byte[] block = sha256("CTDS-SM2-ANCHOR-STREAM-" + counter++);
+                final int length = Math.min(block.length, bytes.length - offset);
+                System.arraycopy(block, 0, bytes, offset, length);
+                offset += length;
+            }
+        }
+
+        private static byte[] sha256(final String seed) {
+            try {
+                return MessageDigest.getInstance("SHA-256").digest(seed.getBytes(StandardCharsets.US_ASCII));
+            } catch (final NoSuchAlgorithmException e) {
+                throw new IllegalStateException("SHA-256 不可用", e);
+            }
+        }
     }
 }

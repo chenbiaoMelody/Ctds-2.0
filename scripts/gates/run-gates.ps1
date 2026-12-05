@@ -184,15 +184,18 @@ try {
 # ---------- DB-46+DB-45 卡2b（B4 + B10）：配置缺段/关闭态的可见性强制 ----------
 # 旧行为：缺段或 enabled=false 无 PENDING 状态时阶段循环静默 continue（报告无任何行）；
 # 新行为：缺段/缺 enabled → config.stages.<name> ERROR（退出码 2，fail-closed）；关闭但无 PENDING
-# → <name>.disabled SKIP（GREEN 语义不变，只是"关掉一个检查"必须可见）。真实 config 19 段齐全、
-# 5 个关闭段均有 PENDING* → 预期零新增行；fixture 会新增若干 .disabled SKIP 行（详 S19）。
+# → <name>.disabled SKIP（GREEN 语义不变，只是"关掉一个检查"必须可见）。真实 config 20 段齐全、
+# 6 个关闭段均有 PENDING* → 预期零新增行；fixture 会新增若干 .disabled SKIP 行（详 S19）。
+# DB-145（2026-12-05，config V1.16，ADR-018 V1.14）：已知阶段清单加 benchmark —— 该段为
+# PENDING-MANUAL（手动性能基准，不由本运行器执行）；登记进清单 = 删掉该段会 fail-closed（exit 2），
+# 使"基准已显式移出常态面"这件事每轮报告可见且不可静默丢失。
 # 校验块自身包 try/catch：任何异常记 config.stages.guard ERROR，不得无报告崩溃。
 try {
     $knownStageNames = @(
         "gateSelfTest", "secretsScan", "structureCheck", "devLogNamingCheck", "adrFieldsCheck",
-        "compile", "lint", "unitTest", "frontendTypeCheck", "frontendLint", "frontendTest",
-        "frontendE2E", "coverage", "mutationTest", "sast", "dependencyScan", "duplication",
-        "complexity", "moduleDependency"
+        "compile", "lint", "unitTest", "benchmark", "frontendTypeCheck", "frontendLint",
+        "frontendTest", "frontendE2E", "coverage", "mutationTest", "sast", "dependencyScan",
+        "duplication", "complexity", "moduleDependency"
     )
     if ($null -eq $cfg.stages) {
         Add-Result "config.stages" "ERROR" "gates-config.json has NO 'stages' section - every stage would be silently skipped; never silently skipped (add the section with explicit enabled flags)"
