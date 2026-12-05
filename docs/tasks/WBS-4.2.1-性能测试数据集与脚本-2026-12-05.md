@@ -138,7 +138,80 @@
 | DB-150 | ✅ 已关闭（门槛文本成正式验收门槛，兑现判定归关闭条件⑥） |
 | 编码段 | ⏸ 未开工（建议新会话冷启动，首动作 = hifi §5.2 P1~P8） |
 
-### 6.2 编码段与验证（待填）
+### 6.2 编码段与验证（2026-12-05 编码段）
+
+| 项 | 结果 |
+| --- | --- |
+| 分支 | `feat/WBS-4.2.1-编码段`（自 `35b68b6d` 开立，携带立卡合并段文书提交） |
+| P1 工作树/分支/基线 | ✅ 分支已开、开工前工作树 clean；`main` 领先 `origin/main` 恰 1 笔已登记的立卡合并段文书提交（`e531cdde`，属续点声明状态，非污染） |
+| P2 Docker + MySQL 容器 | ✅ Docker 29.8.1；`sc-mysql`（mysql:8.0）Up，宿主 3306 |
+| P3 bench 两库 + Flyway | ✅ `ctds_bench_catalog`（迁移 6/6 成功）、`ctds_bench_subject`（2/2 成功） |
+| P4 bench 主体 + 资格门 | ✅ SQL 直造 `S20261205000999`（ADMITTED，仅 bench 库）；内部端点真实 HTTP 返回 `status=ADMITTED`（非 stub） |
+| P5 双服务起线 | ✅ subject 18080 / catalog 18084，健康探针均 200；演示端口 8080/8084 监听数 0 |
+| P6 R6 真链 | ✅ `total=10000`；关键词 `total=2000`（真链，非 MockMvc） |
+| P7 语义腿 | ✅ 真链可用（200 / total=10000）；容器端口径 `-Dctds.bench=true` 实跑一次（结果见 6.2-④，**未达标**） |
+| P8 演示库零触碰 | ✅ 非 bench 库连接数 0（`information_schema.PROCESSLIST` 实测） |
+| T1~T5 红相 | ✅ 红相留痕：①当前清理脚本对段内非基准行**静默误删**（exit 0）；②执行器/加压脚本不存在（EXIT=64） |
+| T1~T5 绿相 | ✅ T1 段内插 1 行非基准资源 → `cleanup exit 3` 且段内 10001 行不变（零删除）；T2 正常段 → `exit 0`、段内 0/0、段外 2 资源 + 1 产品不变（含段外 `DSBENCH` 标记行）；T3 `-DbName ctds_catalog` → `exit 2`（不建连接）；T4 缺 `CTDS_BENCH_DB_PASSWORD` → `exit 2`；T5 seed→verify 四断言 PASS |
+| 数据集实跑 | ✅ seed 2.8s：datasets 10000 / products 10000 / keywordHit 2000 / 类目偏差 0.67 |
+| 阶梯加压实跑 | ✅ 关键词腿 5 级×3 重复 18 次取样零错误，**最差 P95 = 44.70ms**；语义腿 5 级×3 重复，c≥5 = 215~360ms，**c=1 两轮最差 652.85 / 477.53ms** |
+| 基线报告 | ✅ `docs/reports/WBS-4.2.1-性能基线报告-2026-12-05.md`（七章齐） |
+| 执行手册 | ✅ `docs/manuals/WBS-4.2.1-性能压测执行手册.md`（十节，口令/起线/造数/加压/清理/退出码/FAQ） |
+| 容器口径实跑 | ①关键词：`CatalogSearchBenchmarkIntegrationTest` **BUILD SUCCESS**，五场景 P95 64/37/51/40/53ms；②语义：`-Dctds.bench=true` **BUILD FAILURE**（`[10k 稳态 P95 ≤ 500ms]` 断言击穿，110.1s），失败在写 JSON 之前，不虚构数字 |
+| 门槛判定 | **关键词腿达标；语义腿未达标**（按"取最差"= 652.85ms > 500ms）→ 转 WBS-4.2.4；本卡不改断言/不减轮次/不放宽阈值 |
+| 零越界 | ✅ `git diff --stat` 仅 `scripts/benchmark/` + `docs/`；`services/**/src/main/**`、前端 `src/**`、`scripts/gates/**`、`pom.xml`、`db/migration/**`、4 个既有基准类零改动 |
+
+#### 6.2-① 规格→设计→用例→证据 映射
+
+| 需求元素（WBS `:361` + 章程 `:430` + DB-150/DB-40） | 设计承载 | 用例/验证 | 证据 |
+| --- | --- | --- | --- |
+| 万级目录数据集 | hifi §2（口径 + A1~A4） | `bench-db.ps1 seed/verify` | `verify-20261205-183236.json`；T5 日志 |
+| 阶梯加压脚本 | hifi §3（梯度/预热/重复/JSON/退出码） | `load-ramp.ps1` 实跑 + 退出码 2/2/3 实测 | 两份 baseline JSON + `ramp-guards.log` |
+| 基线报告 | hifi §6 七章 | 报告入库 | `docs/reports/WBS-4.2.1-性能基线报告-2026-12-05.md` |
+| DB-40 守卫 | hifi §4（前置校验 + 标记域收敛 + 五依赖表 + 资源留痕表） | T1 红/绿、T2 绿 | `w421-red-T1.log` / `w421-green-T1.log` / `w421-green-T2.log` |
+| DB-150 门槛 | 任务卡 §五-⑥ 逐字 | 报告结论 + 容器口径复跑 | 报告 §4.3 / §6 |
+| 执行手册 | 任务卡 D6 | 业务照手册复跑 | `docs/manuals/WBS-4.2.1-性能压测执行手册.md` |
+
+#### 6.2-② 复用声明（含检索过程）与规格外实现声明
+
+- **复用（检索后确认）**：`scripts/benchmark/catalog-seed.sql`（造数单一事实源，原样复用，零改写）；`CatalogSearchBenchmarkIntegrationTest`（既有常态基准，本卡只调用未改）；`CatalogSemanticSearchBenchmarkIntegrationTest`（手动入口，本卡只调用未改）；`docker exec` + 容器内 mysql 客户端（本机无 mysql 客户端，零新增依赖）；PowerShell 7 `Start-ThreadJob`（随 pwsh 自带模块，非第三方安装）。
+- **规格外实现声明**：**1 项**——`bench-db.ps1` 增加可选参数 `-DbContainer`（默认 env `CTDS_BENCH_DB_CONTAINER` 或 `sc-mysql`）。原因：契约 §2.2 假定可直连数据库，但本机**无 mysql 客户端**；执行通道改为"容器内 mysql 客户端 + 宿主管道"，需要容器名定位。契约参数 `-DbHost/-DbPort/-DbName/-DbUser` 全部保留并生效（容器内端点）。已在脚本头、手册第 0/9 节、报告 §二 明写，不隐藏。
+- **ASCII-only 脚本源码**：两个 `.ps1` 的注释与控制台输出用英文（SQL 文件与报告/手册为中文）。原因：规避"UTF-8 无 BOM 中文被 PowerShell 5.1 按 GBK 误读"的历史教训（日志 `-2007`）；SQL 侧中文经 `--default-character-set=utf8mb4` + 显式 UTF-8 读写，实测 HEX 校验无乱码。
+
+#### 6.2-③ 本地检查命令与结果
+
+| 检查 | 命令 | 结果 |
+| --- | --- | --- |
+| 数据集造数 | `pwsh -File scripts/benchmark/bench-db.ps1 -Command seed` | EXIT=0（2.8s） |
+| 数据集体检 | `... -Command verify` | EXIT=0，四断言 PASS |
+| 守卫中止 | `... -Command cleanup`（段内插非基准行） | EXIT=3，零删除 |
+| 守卫通过 | `... -Command cleanup`（正常段） | EXIT=0，段内 0/0，段外不变 |
+| 白名单/口令通道 | `-DbName ctds_catalog` / 缺 `CTDS_BENCH_DB_PASSWORD` | EXIT=2 / EXIT=2 |
+| 加压退出码 | `-Path /api/v1/evil` / `-BaseUrl http://example.com` / `127.0.0.1:19999` | EXIT=2 / 2 / 3 |
+| 容器口径关键词基准 | `mvn -B -ntp -pl services/catalog-service -Dtest=CatalogSearchBenchmarkIntegrationTest test` | BUILD SUCCESS（1m10s） |
+| 容器口径语义基准 | `mvn ... -Dtest=CatalogSemanticSearchBenchmarkIntegrationTest -Dctds.bench=true test` | BUILD FAILURE（**预期证据**：10k 稳态 P95 击穿 500ms，见 6.2-④） |
+
+> 未跑全仓 `run-gates.ps1` 的理由：本卡**零业务代码 / 零门禁配置 / 零依赖**改动（`git diff --stat` 分母仅 `scripts/benchmark/` 与 `docs/`），门禁面结论沿用主线 `35b68b6d` 双发 gate 全绿；加压脚本按 hifi §8 不入 CI/门禁。此申辩与 hifi §8 一致，评审可复核 diff 分母。
+
+#### 6.2-④ 高风险点自查
+
+1. **误删风险（最高）**：删除条件改为"段边界 + 基准标记"双条件，且由执行器强制前置守卫；实测 T1 中止零删除、T2 段外（含段外 `DSBENCH` 标记行）零触碰。
+2. **演示/生产误连**：库名白名单 `^ctds_bench_[a-z0-9_]+$` 在建连接**之前**判定；主机白名单限 `localhost/127.0.0.1`；P8 实测非 bench 库连接 0。
+3. **口令泄露**：口令只读环境变量，`docker exec -e MYSQL_PWD`（不带值 = 从 CLI 环境继承），命令行 argv 与文件均零明文。
+4. **数字失真**：加压脚本内**无** 500ms 硬断言（DB-145 教训）；语义腿未达标如实登记并转 4.2.4；容器口径失败不补 JSON、不代填数字。
+5. **并发/事务**：本卡零业务代码，不触及服务事务；脚本侧并发仅加压器单进程多任务。
+
+#### 6.2-⑤ 剧本影响
+
+三份相关验收剧本**零改动**：本卡产出为测试资产与基线证据，不改变任何业务判定；执行手册（D6）为业务侧新载体，不替代剧本。
+
+#### 6.2-⑥ 业务可读交付说明
+
+**完成了什么**：① 一套"可造、可验、可清"的 1 万条目录数据集工具（体检不合格即报错，清理前先"点名"，发现别人的数据就停手）；② 一支能把压力从 1 路逐级加到 50 路的加压工具，每级先热身再正式计时、重复 3 次，输出 P50/P95/P99/每秒处理量/错误率；③ 一份入库存档的《性能基线报告》，写清环境、数据、逐级数字与"哪里不能当结论"；④ 一本照着做就能复跑的执行手册；⑤ 顺手把安全评审盯了很久的"清理脚本可能误删别人的数据"这条老账（DB-40）销掉。
+
+**如何演示（5 分钟）**：打开 `docs/reports/WBS-4.2.1-性能基线报告-2026-12-05.md` 看第一章三行结论与第四章两张逐级表；再打开手册第 5~7 节，照抄三条命令（造数 → 体检 → 清理）即可看到"体检四项 PASS"和"守卫中止/通过"两种结果。
+
+**注意事项**：① 关键词检索达标（最差 P95 = 44.7ms）；② **语义检索单路口径未达标（最差 652.85ms）**，已如实报红并按规矩转调优包 4.2.4，未调低门槛；③ 本机所有压测数据都在专用 bench 库，演示库零触碰；④ bench 库与两份 bench 服务为复跑保留（停进程、留库）。
 
 ---
 
@@ -158,3 +231,4 @@
 | **DB-150**（正式性能门槛待承接） | 本卡 §五-⑥ 逐字承接；**✅ 已关闭（2026-12-05 一次确认生效）**；兑现判定 = 本卡关闭条件⑥（基线报告 + 重复取样 ≥3 次实跑），不因关闭而减少验证义务 |
 | **DB-40**（清理脚本段值守卫） | 本卡 D1 兑现两条件（前置校验 + 删除条件收敛标记域），**验收时关闭** |
 | **DB-151**（新登记，Q9） | 关键词基准墙钟断言仍在门禁常态面（同 DB-145 机理，当前实测 52~95ms 稳定）；承接 = 门禁稳定性治理批 |
+| **语义检索 10k 稳态未达标（本卡新发现，待入台账）** | 真链 c=1 两轮最差 P95 = 652.85 / 477.53ms（取最差判未达标）+ 容器口径 `-Dctds.bench=true` 断言击穿；**承接 = WBS-4.2.4 目录检索性能调优**（本卡不改断言、不减轮次、不放宽 500ms）；台账登记在收口段完成 |
