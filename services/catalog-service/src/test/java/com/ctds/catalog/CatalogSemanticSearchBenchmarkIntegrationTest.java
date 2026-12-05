@@ -24,6 +24,7 @@ import java.util.ArrayList;
 import java.util.List;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.condition.EnabledIfSystemProperty;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
 import org.springframework.boot.test.context.SpringBootTest;
@@ -41,11 +42,20 @@ import org.testcontainers.junit.jupiter.Testcontainers;
  * 目录语义检索基准探针（WBS-3.10.2 hifi §7 T9 / B5）：1k/10k 演示数据（复用
  * scripts/benchmark/catalog-seed.sql），记录冷启动首查耗时与预热后稳态 P50/P95/max；
  * 10k 稳态 P95 目标 ≤500ms。容器内单机、串行、Mock 资格门、无并发加压——不宣称生产性能。
+ *
+ * <p>DB-145（2026-12-05，编排师裁定方案①）：本类写的是**墙钟耗时**断言，实测存在快态
+ * P95 106ms / 慢态 P95 1354~1440ms 的环境两态，留在门禁 {@code mvn test} 常态面会按运行
+ * 环境随机打红（2026-12-04 全仓门禁 RED 唯一根因）。故本类改为**显式开关**：默认不参与
+ * {@code mvn test}（门禁 unitTest / coverage 与本地常规测试均不跑），需显式
+ * {@code -Dctds.bench=true} 才执行；**阈值 500ms、10k 造数、50 轮口径与断言一字未改**
+ * （只改"何时跑"）。正式并发性能门槛归 WBS-4.2.1 承压，命令见
+ * {@code scripts/gates/README.md} 与 {@code docs/manuals/C-11.2-语义检索-验收剧本.md} S4。
  */
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.MOCK)
 @AutoConfigureMockMvc
 @ActiveProfiles("mysql")
 @Testcontainers(disabledWithoutDocker = true)
+@EnabledIfSystemProperty(named = "ctds.bench", matches = "true")
 class CatalogSemanticSearchBenchmarkIntegrationTest {
 
     private static final ObjectMapper MAPPER = new ObjectMapper();

@@ -110,6 +110,15 @@
 #                                    BEFORE mvn); with the fix the stale file is gone -> exit 0 +
 #                                    coverage PASS + numeric branch reached. Unfixed runner = stub exit
 #                                    4 = FAIL row -> this scenario fails (red-phase anchor).
+#   S21 benchmark out of the normal surface (DB-145, config V1.16, ADR-018 V1.14) -> 墙钟性能基准
+#                                    CatalogSemanticSearchBenchmarkIntegrationTest（快态 P95 106ms / 慢态
+#                                    1354~1440ms，阈值 500ms）必须：① 配置登记 stages.benchmark
+#                                    （enabled=false + status=PENDING-MANUAL，缺段即 fail-closed）；
+#                                    ② 该类挂 @EnabledIfSystemProperty(named="ctds.bench", matches="true")
+#                                    显式开关（默认不进 mvn test）；③ 强度常量 500 / 10000 / 50 原样保留
+#                                    （防"移出常态面"被偷换成"放宽阈值"）；④ 门禁报告出 benchmark PENDING
+#                                    可见行且 GREEN 语义不变（不静默消失）。红相 = 旧树（无开关/无登记）
+#                                    下 ①②③④ 断言失败——本探针即"不得静默移除基准"的机器锚。
 #   Opening self-heal sweep (卡2b N5) -> before S1, Remove-StaleSelftestProcesses kills leftovers whose
 #                                    cmdline carries ctds-gates-selftest- AND \target\surefire\ (ancestor
 #                                    chain excluded, best-effort); concurrent selftest runs are NOT
@@ -1306,6 +1315,41 @@ Assert-Contains $rep20Text "| coverage | PASS |" "S20 coverage PASS with a stale
 Assert-Contains $rep20Text "overall line 90%" "S20 the fake report reaches the numeric branch (90% parsed)"
 Assert-True (-not $rep20Text.Contains("mvn coverage exit 4")) "S20 the stale exec must be removed BEFORE mvn starts (stub exits 4 when it still exists)"
 Assert-True (-not (Test-Path (Join-Path $staleExecDir20 "jacoco.exec"))) "S20 the stale jacoco.exec is gone after the run (pre-cleaned, never appended)"
+
+# ---------- S21: benchmark out of the normal surface (DB-145, config V1.16) ----------
+# 背景（2026-12-04 实证）：语义检索基准以 10k 造数 + 50 轮断言墙钟 P95 ≤500ms，同代码同造数存在
+# 快态 106ms / 慢态 1354~1440ms 两态，留在门禁 unitTest 常态面即按环境随机打红（全仓门禁 RED 唯一根因）。
+# 裁定方案① = 移出常态面 + 显式开关，断言强度不降。本场景把该决定锚成四条机器断言：
+# ① 配置登记（enabled=false + PENDING-MANUAL，且 unitTest goals 未夹带开关 → 不得偷偷跑或偷偷不跑）
+# ② 源码开关（@EnabledIfSystemProperty(named = "ctds.bench", matches = "true")）
+# ③ 强度常量（500ms / 10000 行 / 50 轮逐字保留——防"移出"被偷换成"放宽"）
+# ④ 门禁报告可见（benchmark PENDING 行 + GREEN 语义不变——不静默消失）
+Write-Output ""
+Write-Output "S21 [benchmark out of normal surface] expect: registered PENDING-MANUAL, opt-in switch, strength kept, visible row"
+$repoRoot21 = Split-Path (Split-Path $scriptDir -Parent) -Parent
+$realCfg21 = ConvertFrom-Json -InputObject ([System.IO.File]::ReadAllText($realConfig, [System.Text.Encoding]::UTF8))
+$bm21 = $realCfg21.stages.benchmark
+Assert-True ($null -ne $bm21) "S21 real config registers stages.benchmark (removing the section fails closed)"
+Assert-True ($null -ne $bm21 -and $bm21.enabled -eq $false) "S21 stages.benchmark is disabled (not executed by the runner)"
+Assert-True ($null -ne $bm21 -and $bm21.status.ToString() -eq "PENDING-MANUAL") "S21 stages.benchmark status is PENDING-MANUAL (manual benchmark, not a gate verdict)"
+Assert-True ($realCfg21.stages.unitTest.goals -notmatch 'ctds\.bench') "S21 unitTest goals never smuggle the benchmark switch (default surface stays deterministic)"
+$benchSrc21 = Join-Path $repoRoot21 "services\catalog-service\src\test\java\com\ctds\catalog\CatalogSemanticSearchBenchmarkIntegrationTest.java"
+Assert-True (Test-Path $benchSrc21) "S21 benchmark test source exists at its canonical path"
+$benchText21 = ""
+if (Test-Path $benchSrc21) { $benchText21 = [System.IO.File]::ReadAllText($benchSrc21, [System.Text.Encoding]::UTF8) }
+Assert-Contains $benchText21 '@EnabledIfSystemProperty(named = "ctds.bench", matches = "true")' "S21 benchmark carries the opt-in switch (default: not run by mvn test)"
+Assert-Contains $benchText21 "P95_BUDGET_MS = 500L" "S21 strength kept: P95 budget 500ms unchanged"
+Assert-Contains $benchText21 "ROWS_10K = 10000" "S21 strength kept: 10k dataset unchanged"
+Assert-Contains $benchText21 "ROUNDS_10K = 50" "S21 strength kept: 50 rounds unchanged"
+$fix21 = New-Fixture "s21"
+Initialize-FixtureGit $fix21
+$cfg21 = New-FixtureConfig $fix21 "cfg-s21.json" $false "" $null
+$rep21 = Join-Path $script:workDir "s21-report.md"
+$r21 = Invoke-Runner $fix21 $cfg21 $rep21 "selftest-s21-benchmark-pending"
+Assert-True ($r21.ExitCode -eq 0) ("S21 exit code 0 (got " + $r21.ExitCode + ")")
+$rep21Text = Read-Report $rep21
+Assert-Contains $rep21Text "| benchmark | PENDING | PENDING-MANUAL" "S21 the manual benchmark is visible in every gate report (no silent removal)"
+Assert-Contains $rep21Text "-> GREEN" "S21 the PENDING row keeps the GREEN semantics (SKIP/PENDING never fail a gate)"
 
 # ---------- S15 收尾护栏（④ F-8）：把递归守卫从"约定"升级为"机器强制" ----------
 # New-FixtureConfig 集中强制关闭 + 补回 status；若未来新场景绕过该 helper 直接复制真实 config
